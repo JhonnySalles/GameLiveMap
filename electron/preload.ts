@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   openExternalMap: (url: string) => ipcRenderer.invoke('map:open-external', url),
   loadMapView: (url: string) => ipcRenderer.invoke('map:load-view', url),
   setMapVisible: (visible: boolean) => ipcRenderer.invoke('map:set-visible', visible),
+  getMapEngineInfo: () => ipcRenderer.invoke('map:get-engine-info'),
+  showMapToast: (message: string) => ipcRenderer.invoke('map:show-toast', message),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
   updateMapMarker: (payload: {
@@ -20,6 +22,9 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     ipcRenderer.invoke('map:plot-test-marker', payload),
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => {
     ipcRenderer.on('map:marker-dragged', (_event, data) => cb(data));
+  },
+  onMapEngineInfo: (cb: (info: { detected: boolean; engine: string; center?: { mapX: number; mapY: number } }) => void) => {
+    ipcRenderer.on('map:engine-info', (_event, data) => cb(data));
   },
   onMapUrlChanged: (cb: (url: string) => void) => {
     ipcRenderer.on('map:url-changed', (_event, url) => cb(url));

@@ -16,6 +16,7 @@ import {
 import { HistoryService } from '../../core/services/history.service';
 import {
   EmulatorBridgeService,
+  MapEngineInfo,
   OpenWindowProcess,
   PlatformService
 } from '../../core/services/platform.service';
@@ -48,7 +49,12 @@ export class MapHubComponent {
 
   readonly activeProfile = signal<GameProfile>(createInitialProfile());
   readonly mapLoaded = signal<boolean>(false);
+  readonly hasPlottedMarker = signal<boolean>(false);
+  readonly mapEngineInfo = signal<MapEngineInfo>({ detected: false, engine: 'none' });
+  readonly testCoordX = signal<string>('0');
+  readonly testCoordY = signal<string>('0');
   readonly feedbackMessage = signal<string>('');
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Campos auxiliares do Scanner de Memória (item 1.5)
   readonly scanExactValue = signal<string>('0');
@@ -129,6 +135,14 @@ export class MapHubComponent {
 
       window.gameLiveMapDesktop.onMapUrlChanged((url) => {
         this.activeProfile.update((p) => ({ ...p, mapUrl: url }));
+      });
+
+      window.gameLiveMapDesktop.onMapEngineInfo?.((info) => {
+        this.mapEngineInfo.set(info);
+        if (info.center) {
+          this.testCoordX.set(info.center.mapX.toFixed(2));
+          this.testCoordY.set(info.center.mapY.toFixed(2));
+        }
       });
     }
   }
@@ -229,10 +243,20 @@ export class MapHubComponent {
   }
 
   async centerOnPlayer(): Promise<void> {
+    if (this.isDesktop && !this.mapLoaded()) {
+      this.notify('Carregue um mapa primeiro para localizar o jogador.');
+      return;
+    }
+    if (!this.bridge.status().connected && !this.hasPlottedMarker()) {
+      this.notify(
+        'Emulador não vinculado e sem posição no mapa. Vincule um emulador ou clique em "Plotar Ícone no Mapa".'
+      );
+      return;
+    }
     if (window.gameLiveMapDesktop?.centerMapOnPlayer) {
       const ok = await window.gameLiveMapDesktop.centerMapOnPlayer();
       if (!ok) {
-        this.notify('Posição do jogador ainda não plotada ou mapa não carregado.');
+        this.notify('Posição do jogador ainda não plotada no mapa.');
       }
     } else {
       this.notify('Centralização no mapa externo disponível no app Windows (.exe).');
@@ -436,7 +460,57 @@ export class MapHubComponent {
     this.notify(`Ícone selecionado: ${icon.label}`);
   }
 
+  async refreshMapEngine(): Promise<void> {
+    if (!window.gameLiveMapDesktop?.getMapEngineInfo) {
+      return;
+    }
+    const info = await window.gameLiveMapDesktop.getMapEngineInfo();
+    this.mapEngineInfo.set(info);
+    if (info.center) {
+      this.testCoordX.set(info.center.mapX.toFixed(2));
+      this.testCoordY.set(info.center.mapY.toFixed(2));
+    }
+    this.notify(
+      info.detected
+        ? `API do mapa detectada: ${info.engine.toUpperCase()}.`
+        : `API do mapa não detectada (${info.diagnostic ?? 'sem detalhes'}).`
+    );
+  }
+
+  async plotDirectCoordinate(): Promise<void> {
+    if (this.isDesktop && !this.mapLoaded()) {
+      this.notify('Carregue um mapa primeiro antes de plotar o ícone.');
+      return;
+    }
+    const x = Number(this.testCoordX());
+    const y = Number(this.testCoordY());
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      this.notify('Informe coordenadas numéricas válidas para plotar.');
+      return;
+    }
+    const icon = this.getSelectedIconOption();
+    if (!window.gameLiveMapDesktop?.updateMapMarker) {
+      return;
+    }
+    const ok = await window.gameLiveMapDesktop.updateMapMarker({
+      mapX: x,
+      mapY: y,
+      iconFileName: icon.fileName,
+      anchorBottom: icon.anchorBottom
+    });
+    if (!ok) {
+      await this.refreshMapEngine();
+    } else {
+      this.hasPlottedMarker.set(true);
+      this.notify(`Ponto plotado na API do mapa em (${x}, ${y}).`);
+    }
+  }
+
   async plotTestMarkerOnMap(): Promise<void> {
+    if (this.isDesktop && !this.mapLoaded()) {
+      this.notify('Carregue um mapa primeiro antes de plotar o ícone.');
+      return;
+    }
     const icon = this.getSelectedIconOption();
     if (!window.gameLiveMapDesktop?.plotTestMarker) {
       this.notify('Plotagem direta no mapa externo disponível no app Windows (.exe).');
@@ -447,13 +521,47 @@ export class MapHubComponent {
       anchorBottom: icon.anchorBottom
     });
     if (!ok) {
-      this.notify('Carregue um mapa primeiro antes de plotar o ícone.');
+      await this.refreshMapEngine();
+      if (!this.mapEngineInfo().detected) {
+        this.notify('API do mapa ainda não detectada. Aguarde carregar e clique em Re-detectar API.');
+      }
     } else {
-      this.notify('Ícone plotado no centro do mapa. Arraste-o para testar a calibração!');
+      this.hasPlottedMarker.set(true);
+      await this.refreshMapEngine();
+      this.notify('Ícone plotado pela API do mapa! Arraste-o para ajustar.');
     }
   }
 
+  dismissToast(): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.feedbackMessage.set('');
+  }
+
   private notify(msg: string): void {
+    if (this.isDesktop && window.gameLiveMapDesktop?.showMapToast) {
+      void window.gameLiveMapDesktop.showMapToast(msg).then((shown) => {
+        if (!shown) {
+          this.showAngularToast(msg);
+        } else {
+          this.dismissToast();
+        }
+      });
+      return;
+    }
+    this.showAngularToast(msg);
+  }
+
+  private showAngularToast(msg: string): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+    }
     this.feedbackMessage.set(msg);
+    this.toastTimer = setTimeout(() => {
+      this.feedbackMessage.set('');
+      this.toastTimer = null;
+    }, 3600);
   }
 }

@@ -20,6 +20,13 @@ export interface OpenWindowProcess {
   detectedEmulator?: 'pcsx2' | 'retroarch';
 }
 
+export interface MapEngineInfo {
+  detected: boolean;
+  engine: 'leaflet' | 'mapbox' | 'none';
+  center?: { mapX: number; mapY: number };
+  diagnostic?: string;
+}
+
 export interface DesktopBridge {
   getInfo: () => Promise<{
     runtime: 'electron';
@@ -32,6 +39,8 @@ export interface DesktopBridge {
   // Controles de WebContentsView do mapa
   loadMapView: (url: string) => Promise<boolean>;
   setMapVisible: (visible: boolean) => Promise<void>;
+  getMapEngineInfo: () => Promise<MapEngineInfo>;
+  showMapToast: (message: string) => Promise<boolean>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
   centerMapOnPlayer: () => Promise<boolean>;
   updateMapMarker: (payload: {
@@ -40,10 +49,11 @@ export interface DesktopBridge {
     angle?: number;
     iconFileName?: string;
     anchorBottom?: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<void>;
   plotTestMarker: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<boolean>;
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => void;
+  onMapEngineInfo: (cb: (info: MapEngineInfo) => void) => void;
   onMapUrlChanged: (cb: (url: string) => void) => void;
   // Emulador / Worker / Storage
   pickExecutable: () => Promise<string | null>;

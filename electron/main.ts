@@ -122,6 +122,10 @@ ipcMain.handle('map:load-view', (_event, url: string) => mapViewManager?.loadUrl
 ipcMain.handle('map:set-visible', (_event, visible: boolean) => {
   mapViewManager?.setVisible(visible);
 });
+ipcMain.handle('map:get-engine-info', () => mapViewManager?.getEngineInfo() ?? { detected: false, engine: 'none' });
+ipcMain.handle('map:show-toast', (_event, message: string) => {
+  return mapViewManager?.showToast(message) ?? false;
+});
 ipcMain.handle('map:set-drawer-width', (_event, widthPx: number) => {
   mapViewManager?.setDrawerWidth(widthPx);
 });
@@ -138,13 +142,13 @@ ipcMain.handle(
       anchorBottom?: boolean;
     }
   ) => {
-    mapViewManager?.updateMarker({
+    return mapViewManager?.updateMarker({
       mapX: payload.mapX,
       mapY: payload.mapY,
       angle: payload.angle,
       iconDataUrl: resolveIconDataUrl(payload.iconFileName),
       anchorBottom: payload.anchorBottom
-    });
+    }) ?? false;
   }
 );
 ipcMain.handle(

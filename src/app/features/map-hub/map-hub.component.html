@@ -92,10 +92,6 @@
   <!-- Aba lateral retrátil direita (itens 1.2 a 1.7) -->
   @if (drawerOpen()) {
     <aside class="drawer">
-      @if (feedbackMessage()) {
-        <div class="toast">{{ feedbackMessage() }}</div>
-      }
-
       <!-- 1.2 Site, Botões Iniciais e Título + 1.3 Histórico Rápido -->
       <section class="card">
         <h3>1. Site do Mapa & Título</h3>
@@ -365,6 +361,18 @@
       <section class="card">
         <h3>4. Reposicionamento & Ícone</h3>
 
+        @if (isDesktop) {
+          <div class="row window-picker-head">
+            <span class="hint">
+              API do Mapa:
+              <strong>{{ mapEngineInfo().detected ? mapEngineInfo().engine.toUpperCase() : 'Não detectada' }}</strong>
+            </span>
+            <button type="button" class="btn-chip" (click)="refreshMapEngine()">
+              Re-detectar API
+            </button>
+          </div>
+        }
+
         <label>Ícone do Jogador (PNG)</label>
         <div class="icon-picker">
           @for (icon of playerIcons; track icon.id) {
@@ -404,9 +412,25 @@
             Capturar Base
           </button>
           <button type="button" class="btn-primary" (click)="plotTestMarkerOnMap()">
-            Plotar Ícone no Mapa
+            Plotar no Centro
           </button>
         </div>
+
+        @if (isDesktop) {
+          <div class="grid-2 mt-sm">
+            <div>
+              <label>Coord. Mapa X (Lng)</label>
+              <input type="text" [(ngModel)]="testCoordX" />
+            </div>
+            <div>
+              <label>Coord. Mapa Y (Lat)</label>
+              <input type="text" [(ngModel)]="testCoordY" />
+            </div>
+          </div>
+          <button type="button" class="btn-secondary" (click)="plotDirectCoordinate()">
+            Plotar Coordenada na API do Mapa
+          </button>
+        }
       </section>
 
       <!-- 1.7 Gravação Completa & Recuperação do Histórico -->
@@ -446,5 +470,14 @@
 
   @if (helpOpen()) {
     <app-help-modal (closed)="closeHelp()" />
+  }
+
+  @if (feedbackMessage()) {
+    <div class="toast-bottom" role="status">
+      <span>{{ feedbackMessage() }}</span>
+      <button type="button" class="toast-close" aria-label="Fechar alerta" (click)="dismissToast()">
+        ×
+      </button>
+    </div>
   }
 </div>
