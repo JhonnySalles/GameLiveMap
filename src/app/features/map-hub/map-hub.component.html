@@ -8,8 +8,10 @@
     </div>
 
     <div class="top-actions">
-      @if (bridge.status().connected && !bridge.status().memoryValid) {
-        <span class="status-pill warn">Aviso: Sem leitura de memória</span>
+      @if (bridge.status().warning) {
+        <span class="status-pill warn" [title]="bridge.status().warning">
+          {{ bridge.status().connected ? 'Sem leitura de memória' : 'Falha no vínculo' }}
+        </span>
       } @else if (bridge.status().connected && bridge.status().memoryValid) {
         <span class="status-pill ok">
           {{ activeProfile().gameId || 'Conectado' }}
@@ -25,9 +27,37 @@
         Localizar Jogador
       </button>
 
-      <!-- Item 1: Botão no lado superior direito para abrir/fechar a aba -->
-      <button type="button" class="btn-primary" (click)="toggleDrawer()">
-        {{ drawerOpen() ? 'Fechar Painel' : 'Configurar / Histórico' }}
+      <button
+        type="button"
+        class="btn-secondary btn-icon"
+        title="Ajuda (Como vincular e configurar)"
+        aria-label="Ajuda"
+        (click)="openHelp()"
+      >
+        ?
+      </button>
+
+      <!-- Item 1: Botão no lado superior direito com ícone para abrir/fechar a aba -->
+      <button
+        type="button"
+        class="btn-primary btn-icon"
+        [title]="drawerOpen() ? 'Fechar painel' : 'Abrir painel'"
+        [attr.aria-label]="drawerOpen() ? 'Fechar painel' : 'Abrir painel'"
+        (click)="toggleDrawer()"
+      >
+        @if (drawerOpen()) {
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <line x1="15" y1="3" x2="15" y2="21" />
+            <polyline points="8 9 11 12 8 15" />
+          </svg>
+        } @else {
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <line x1="15" y1="3" x2="15" y2="21" />
+            <polyline points="11 9 8 12 11 15" />
+          </svg>
+        }
       </button>
     </div>
   </header>
@@ -116,9 +146,12 @@
             <input type="number" [(ngModel)]="activeProfile().port" class="w-port" />
           </div>
 
-          <div class="row">
+          <div class="preset-grid">
             <button type="button" class="btn-secondary" (click)="pickEmulatorExe()">
               Selecionar .exe
+            </button>
+            <button type="button" class="btn-secondary" (click)="toggleOpenWindows()">
+              Programas Abertos
             </button>
             <button type="button" class="btn-secondary" (click)="launchEmulatorExe()">
               Abrir Programa
@@ -127,6 +160,36 @@
               Vincular
             </button>
           </div>
+
+          @if (openWindowsVisible()) {
+            <div class="window-picker">
+              <div class="row window-picker-head">
+                <span class="hint">Janelas abertas no Windows</span>
+                <button type="button" class="btn-chip" (click)="refreshOpenWindows()">
+                  {{ openWindowsLoading() ? 'Listando...' : 'Atualizar' }}
+                </button>
+              </div>
+              <div class="scan-results">
+                @for (proc of openWindows(); track proc.pid) {
+                  <div class="scan-row">
+                    <div class="window-info">
+                      <strong>{{ proc.windowTitle }}</strong>
+                      <span class="hint">{{ proc.processName }} (PID {{ proc.pid }})</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn-chip"
+                      (click)="selectOpenWindow(proc)"
+                    >
+                      {{ proc.detectedEmulator ? 'Vincular (' + proc.detectedEmulator.toUpperCase() + ')' : 'Selecionar' }}
+                    </button>
+                  </div>
+                } @empty {
+                  <p class="hint">Nenhum programa com janela aberta encontrado.</p>
+                }
+              </div>
+            </div>
+          }
 
           @if (activeProfile().executablePath) {
             <span class="hint truncate">{{ activeProfile().executablePath }}</span>
@@ -210,25 +273,68 @@
               <input type="text" [(ngModel)]="scanExactValue" placeholder="Valor" />
             </div>
             <div class="preset-grid">
-              <button type="button" class="btn-chip" (click)="runMemoryScan('first', 'unknown')">
-                1ª Busca (Desconhecido)
+              <button
+                type="button"
+                class="btn-chip"
+                [class.btn-pause]="bridge.scanState().scanning && activeScanKey() === 'first:unknown'"
+                [disabled]="bridge.scanState().scanning && activeScanKey() !== 'first:unknown'"
+                (click)="handleScanButton('first', 'unknown', 'first:unknown')"
+              >
+                {{ bridge.scanState().scanning && activeScanKey() === 'first:unknown' ? 'Pausar (' + bridge.scanState().progress + '%)' : '1ª Busca (Desconhecido)' }}
               </button>
-              <button type="button" class="btn-chip" (click)="runMemoryScan('first', 'exact')">
-                1ª Busca (Exato)
+              <button
+                type="button"
+                class="btn-chip"
+                [class.btn-pause]="bridge.scanState().scanning && activeScanKey() === 'first:exact'"
+                [disabled]="bridge.scanState().scanning && activeScanKey() !== 'first:exact'"
+                (click)="handleScanButton('first', 'exact', 'first:exact')"
+              >
+                {{ bridge.scanState().scanning && activeScanKey() === 'first:exact' ? 'Pausar (' + bridge.scanState().progress + '%)' : '1ª Busca (Exato)' }}
               </button>
-              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'changed')">
-                Mudou
+              <button
+                type="button"
+                class="btn-chip"
+                [class.btn-pause]="bridge.scanState().scanning && activeScanKey() === 'next:changed'"
+                [disabled]="bridge.scanState().scanning && activeScanKey() !== 'next:changed'"
+                (click)="handleScanButton('next', 'changed', 'next:changed')"
+              >
+                {{ bridge.scanState().scanning && activeScanKey() === 'next:changed' ? 'Pausar (' + bridge.scanState().progress + '%)' : 'Mudou' }}
               </button>
-              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'unchanged')">
-                Parado
+              <button
+                type="button"
+                class="btn-chip"
+                [class.btn-pause]="bridge.scanState().scanning && activeScanKey() === 'next:unchanged'"
+                [disabled]="bridge.scanState().scanning && activeScanKey() !== 'next:unchanged'"
+                (click)="handleScanButton('next', 'unchanged', 'next:unchanged')"
+              >
+                {{ bridge.scanState().scanning && activeScanKey() === 'next:unchanged' ? 'Pausar (' + bridge.scanState().progress + '%)' : 'Parado' }}
               </button>
-              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'increased')">
-                Subiu
+              <button
+                type="button"
+                class="btn-chip"
+                [class.btn-pause]="bridge.scanState().scanning && activeScanKey() === 'next:increased'"
+                [disabled]="bridge.scanState().scanning && activeScanKey() !== 'next:increased'"
+                (click)="handleScanButton('next', 'increased', 'next:increased')"
+              >
+                {{ bridge.scanState().scanning && activeScanKey() === 'next:increased' ? 'Pausar (' + bridge.scanState().progress + '%)' : 'Subiu' }}
               </button>
-              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'decreased')">
-                Desceu
+              <button
+                type="button"
+                class="btn-chip"
+                [class.btn-pause]="bridge.scanState().scanning && activeScanKey() === 'next:decreased'"
+                [disabled]="bridge.scanState().scanning && activeScanKey() !== 'next:decreased'"
+                (click)="handleScanButton('next', 'decreased', 'next:decreased')"
+              >
+                {{ bridge.scanState().scanning && activeScanKey() === 'next:decreased' ? 'Pausar (' + bridge.scanState().progress + '%)' : 'Desceu' }}
               </button>
-              <button type="button" class="btn-chip" (click)="bridge.resetScan()">Limpar</button>
+              <button
+                type="button"
+                class="btn-chip"
+                [disabled]="bridge.scanState().scanning"
+                (click)="bridge.resetScan()"
+              >
+                Limpar
+              </button>
             </div>
 
             @if (bridge.scanState().totalFound > 0 || bridge.scanState().scanning) {
@@ -336,5 +442,9 @@
         </div>
       </section>
     </aside>
+  }
+
+  @if (helpOpen()) {
+    <app-help-modal (closed)="closeHelp()" />
   }
 </div>

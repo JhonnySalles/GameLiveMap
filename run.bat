@@ -2,7 +2,10 @@
 setlocal
 cd /d "%~dp0"
 
-call yarn build:exe
+echo Iniciando GameLiveMap em modo de execucao (Angular + Electron)...
+call yarn dev:desktop
 if errorlevel 1 (
-  echo Falha ao compilar o executavel.
+  echo Falha ao executar o projeto.
+  pause
+  exit /b 1
 )

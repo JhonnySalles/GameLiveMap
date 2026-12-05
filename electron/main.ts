@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
@@ -119,6 +119,9 @@ ipcMain.handle('map:open-external', async (_event, url: string) => {
 });
 
 ipcMain.handle('map:load-view', (_event, url: string) => mapViewManager?.loadUrl(url) ?? false);
+ipcMain.handle('map:set-visible', (_event, visible: boolean) => {
+  mapViewManager?.setVisible(visible);
+});
 ipcMain.handle('map:set-drawer-width', (_event, widthPx: number) => {
   mapViewManager?.setDrawerWidth(widthPx);
 });
@@ -179,6 +182,77 @@ ipcMain.handle('emulator:pick-exe', async () => {
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 
+function runPowerShell(script: string, timeout = 4000): Promise<string> {
+  return new Promise((resolve) => {
+    const encoded = Buffer.from(
+      `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`,
+      'utf16le'
+    ).toString('base64');
+
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-EncodedCommand', encoded],
+      { encoding: 'utf8', timeout, maxBuffer: 2 * 1024 * 1024 },
+      (err, stdout) => {
+        resolve(err ? '' : stdout.trim());
+      }
+    );
+  });
+}
+
+ipcMain.handle('emulator:list-open-windows', async () => {
+  if (process.platform !== 'win32') {
+    return [];
+  }
+  const stdout = await runPowerShell(
+    'Get-Process | Where-Object { $_.MainWindowTitle -ne "" -or $_.ProcessName -match "pcsx2|retroarch" } | Select-Object Id, ProcessName, MainWindowTitle, Path | ConvertTo-Json -Compress'
+  );
+  if (!stdout) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(stdout);
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    return rows
+      .map((r: { Id?: number; ProcessName?: string; MainWindowTitle?: string; Path?: string }) => {
+        const processName = String(r.ProcessName ?? '');
+        const rawTitle = String(r.MainWindowTitle ?? '').trim();
+        const combined = `${processName} ${rawTitle}`.toLowerCase();
+        let detectedEmulator: 'pcsx2' | 'retroarch' | undefined;
+        if (combined.includes('pcsx2')) {
+          detectedEmulator = 'pcsx2';
+        } else if (combined.includes('retroarch')) {
+          detectedEmulator = 'retroarch';
+        }
+        const windowTitle =
+          rawTitle ||
+          (detectedEmulator === 'pcsx2'
+            ? `PCSX2 (${processName})`
+            : detectedEmulator === 'retroarch'
+              ? `RetroArch (${processName})`
+              : processName);
+        return {
+          pid: Number(r.Id ?? 0),
+          processName,
+          windowTitle,
+          executablePath: r.Path ? String(r.Path) : undefined,
+          detectedEmulator
+        };
+      })
+      .filter((item) => item.pid > 0 && item.windowTitle.length > 0)
+      .sort((a, b) => {
+        const aScore = a.detectedEmulator ? 0 : 1;
+        const bScore = b.detectedEmulator ? 0 : 1;
+        if (aScore !== bScore) {
+          return aScore - bScore;
+        }
+        return a.windowTitle.localeCompare(b.windowTitle);
+      });
+  } catch {
+    return [];
+  }
+});
+
 ipcMain.handle('emulator:launch-exe', (_event, exePath: string) => {
   try {
     const child = spawn(exePath, [], { detached: true, stdio: 'ignore' });
@@ -205,11 +279,54 @@ ipcMain.handle('emulator:check-config', (_event, exePath: string, emulator: stri
   return { ok: true };
 });
 
-ipcMain.handle('emulator:connect', (_event, params) => callWorker('connect', params));
+ipcMain.handle(
+  'emulator:connect',
+  async (_event, params: { emulator: string; host: string; port: number }) => {
+    const res = (await callWorker('connect', params)) as {
+      connected?: boolean;
+      memoryValid?: boolean;
+      warning?: string;
+    } | null;
+
+    if (
+      res &&
+      !res.connected &&
+      params.emulator === 'pcsx2' &&
+      process.platform === 'win32'
+    ) {
+      const stdout = await runPowerShell(
+        'Get-Process | Where-Object { $_.ProcessName -match "pcsx2" } | Select-Object -First 1 Id, ProcessName | ConvertTo-Json -Compress',
+        3000
+      );
+      let runningPcsx2: { pid: number; name: string } | null = null;
+      if (stdout) {
+        try {
+          const row = JSON.parse(stdout) as { Id?: number; ProcessName?: string };
+          if (row.Id) {
+            runningPcsx2 = { pid: row.Id, name: String(row.ProcessName ?? 'pcsx2') };
+          }
+        } catch {
+          runningPcsx2 = null;
+        }
+      }
+
+      if (runningPcsx2) {
+        const detailedWarning =
+          `Processo ${runningPcsx2.name} (PID ${runningPcsx2.pid}) está aberto, mas a porta TCP ${params.port} (PINE) não está escutando no Windows. ` +
+          `Confirme se a opção "Enable PINE" (não apenas o Slot ${params.port}) está marcada em Configurações > Avançado e reinicie o PCSX2 / inicie o jogo.`;
+        res.warning = detailedWarning;
+        mainWindow?.webContents.send('worker:event', { type: 'emulator:status', payload: res });
+      }
+    }
+
+    return res;
+  }
+);
 ipcMain.handle('emulator:disconnect', () => callWorker('disconnect'));
 ipcMain.handle('emulator:start-polling', (_event, config) => callWorker('start-polling', config));
 ipcMain.handle('emulator:stop-polling', () => callWorker('stop-polling'));
 ipcMain.handle('emulator:run-scan', (_event, params) => callWorker('run-scan', params));
+ipcMain.handle('emulator:cancel-scan', () => callWorker('cancel-scan'));
 ipcMain.handle('emulator:reset-scan', () => callWorker('reset-scan'));
 
 ipcMain.handle('storage:save-profiles', (_event, profiles: unknown[]) => {
@@ -241,8 +358,14 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (emulatorWorker) {
-    void emulatorWorker.terminate();
+    emulatorWorker.postMessage({ action: 'cancel-scan' });
+    emulatorWorker.postMessage({ action: 'stop-polling' });
+    emulatorWorker.postMessage({ action: 'disconnect' });
+    const workerToStop = emulatorWorker;
     emulatorWorker = null;
+    setTimeout(() => {
+      void workerToStop.terminate();
+    }, 150);
   }
   if (process.platform !== 'darwin') {
     app.quit();

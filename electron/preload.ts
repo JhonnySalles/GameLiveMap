@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   getInfo: () => ipcRenderer.invoke('app:get-info'),
   openExternalMap: (url: string) => ipcRenderer.invoke('map:open-external', url),
   loadMapView: (url: string) => ipcRenderer.invoke('map:load-view', url),
+  setMapVisible: (visible: boolean) => ipcRenderer.invoke('map:set-visible', visible),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
   updateMapMarker: (payload: {
@@ -24,6 +25,7 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     ipcRenderer.on('map:url-changed', (_event, url) => cb(url));
   },
   pickExecutable: () => ipcRenderer.invoke('emulator:pick-exe'),
+  listOpenWindows: () => ipcRenderer.invoke('emulator:list-open-windows'),
   launchExecutable: (exePath: string) => ipcRenderer.invoke('emulator:launch-exe', exePath),
   checkEmulatorConfig: (exePath: string, emulator: string) =>
     ipcRenderer.invoke('emulator:check-config', exePath, emulator),
@@ -33,6 +35,7 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   startPolling: (config: unknown) => ipcRenderer.invoke('emulator:start-polling', config),
   stopPolling: () => ipcRenderer.invoke('emulator:stop-polling'),
   runScan: (params: unknown) => ipcRenderer.invoke('emulator:run-scan', params),
+  cancelScan: () => ipcRenderer.invoke('emulator:cancel-scan'),
   resetScan: () => ipcRenderer.invoke('emulator:reset-scan'),
   onWorkerEvent: (callback: (event: { type: string; payload?: unknown }) => void) => {
     ipcRenderer.on('worker:event', (_event, data) => callback(data));

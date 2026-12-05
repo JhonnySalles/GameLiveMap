@@ -1,0 +1,152 @@
+<div class="help-backdrop" (click)="closed.emit()">
+  <div class="help-dialog" (click)="$event.stopPropagation()">
+    <header class="help-header">
+      <div>
+        <h2>Guia de Vínculo e Configuração</h2>
+        <p>Como conectar PCSX2, RetroArch, buscar endereços e calibrar sua posição no mapa</p>
+      </div>
+      <button type="button" class="btn-secondary" (click)="closed.emit()">Fechar</button>
+    </header>
+
+    <nav class="help-tabs">
+      <button type="button" [class.active]="activeTab() === 'geral'" (click)="setTab('geral')">
+        Visão Geral
+      </button>
+      <button type="button" [class.active]="activeTab() === 'pcsx2'" (click)="setTab('pcsx2')">
+        PCSX2 (PINE)
+      </button>
+      <button type="button" [class.active]="activeTab() === 'retroarch'" (click)="setTab('retroarch')">
+        RetroArch (UDP)
+      </button>
+      <button type="button" [class.active]="activeTab() === 'memoria'" (click)="setTab('memoria')">
+        Memória & Mapa
+      </button>
+      <button type="button" [class.active]="activeTab() === 'mobile'" (click)="setTab('mobile')">
+        Celular (Wi-Fi)
+      </button>
+    </nav>
+
+    <div class="help-body">
+      @switch (activeTab()) {
+        @case ('geral') {
+          <section class="help-section">
+            <h3>Como o GameLiveMap funciona</h3>
+            <ul>
+              <li>
+                <strong>100% seguro para RetroAchievements:</strong> o aplicativo apenas
+                <em>lê</em> a memória via rede local (TCP/UDP) e nunca altera a ISO nem escreve na RAM.
+              </li>
+              <li>
+                <strong>Passo 1 — Abra o mapa:</strong> no painel lateral, escolha JeanRopke, MapGenie
+                ou cole a URL desejada e clique em <strong>Abrir</strong>.
+              </li>
+              <li>
+                <strong>Passo 2 — Vincule o emulador:</strong> selecione <strong>Programas Abertos</strong>
+                (se o emulador já estiver rodando) ou escolha o <code>.exe</code> e clique em
+                <strong>Vincular</strong>.
+              </li>
+              <li>
+                <strong>Passo 3 — Posição & Calibração:</strong> informe o endereço/ponteiro do
+                personagem (ou use o Scanner), escolha o ícone PNG e arraste o pino no mapa se precisar
+                alinhar.
+              </li>
+            </ul>
+          </section>
+        }
+
+        @case ('pcsx2') {
+          <section class="help-section">
+            <h3>Configurando o PCSX2 (Protocolo PINE)</h3>
+            <ol>
+              <li>Abra o <strong>PCSX2</strong> e acesse <strong>Configurações &gt; Avançado</strong> (Settings &gt; Advanced).</li>
+              <li>Marque a opção <strong>Enable PINE (IPC)</strong>.</li>
+              <li>Mantenha a porta padrão <code>28011</code> (host <code>127.0.0.1</code>).</li>
+              <li>Inicie o jogo desejado (ISO carregada).</li>
+              <li>
+                No GameLiveMap, clique em <strong>Programas Abertos</strong> e selecione a janela do
+                PCSX2 (ou selecione <code>pcsx2-qt.exe</code>) e clique em <strong>Vincular</strong>.
+              </li>
+            </ol>
+            <div class="help-tip">
+              <strong>Validação:</strong> Ao vincular, o app extrai automaticamente o <strong>Game ID</strong>
+              (ex: <code>SLUS-20062</code>) e testa uma leitura na RAM. Se aparecer aviso, confirme se o jogo
+              está rodando e se o PINE foi ativado.
+            </div>
+          </section>
+        }
+
+        @case ('retroarch') {
+          <section class="help-section">
+            <h3>Configurando o RetroArch (Network Command Interface)</h3>
+            <ol>
+              <li>
+                Abra o RetroArch em <strong>Configurações &gt; Rede</strong> e ative
+                <strong>Comandos de Rede (Network Commands)</strong>, ou edite o arquivo
+                <code>retroarch.cfg</code> definindo:
+                <pre>network_cmd_enable = "true"
+network_cmd_port = "55355"</pre>
+              </li>
+              <li>Reinicie o RetroArch se editou o arquivo manualmente e carregue seu jogo.</li>
+              <li>
+                No GameLiveMap, selecione o RetroArch em <strong>Programas Abertos</strong> (ou escolha o
+                <code>retroarch.exe</code> — o app verifica automaticamente o <code>retroarch.cfg</code> da pasta)
+                e clique em <strong>Vincular</strong>.
+              </li>
+            </ol>
+            <div class="help-tip">
+              <strong>Atenção aos cores:</strong> Alguns núcleos não implementam <code>READ_CORE_MEMORY</code>
+              e retornam <code>-1</code>. Nesse caso, o painel exibirá um aviso de validação de leitura.
+            </div>
+          </section>
+        }
+
+        @case ('memoria') {
+          <section class="help-section">
+            <h3>Endereços de Memória e Calibração no Mapa</h3>
+            <ul>
+              <li>
+                <strong>Endereço / Ponteiro conhecido:</strong> preencha o endereço base (ex:
+                <code>0x0035B8C0</code>), marque se é <em>Ponteiro Estático</em>, informe os offsets
+                <code>X</code>, <code>Y</code>, <code>Z</code> e clique em <strong>Ler Posição ao Vivo</strong>.
+              </li>
+              <li>
+                <strong>Sem endereço? Use o Scanner:</strong> clique em <em>1ª Busca (Desconhecido)</em>
+                com o personagem parado; ande no jogo e clique em <em>Mudou</em>; pare e clique em
+                <em>Parado</em>. Ao sobrarem poucos resultados, clique em <strong>Usar X/Y/Z</strong>.
+              </li>
+              <li>
+                <strong>Ajuste fino por arraste:</strong> escolha seu ícone PNG, clique em
+                <strong>Plotar Ícone no Mapa</strong> (ou inicie a leitura) e <strong>arraste o ícone</strong>
+                diretamente sobre o mapa para atualizar automaticamente <code>ΔX</code> e <code>ΔY</code>.
+              </li>
+              <li>
+                <strong>Salvar tudo:</strong> use <strong>Gravar Tudo</strong> no bloco 5 para salvar mapa,
+                emulador, Game ID, endereços e calibração no histórico.
+              </li>
+            </ul>
+          </section>
+        }
+
+        @case ('mobile') {
+          <section class="help-section">
+            <h3>Usando o App no Celular (Android .apk)</h3>
+            <ol>
+              <li>Deixe o <strong>GameLiveMap (.exe)</strong> aberto no PC e vinculado ao emulador.</li>
+              <li>O aplicativo no PC inicia automaticamente um servidor WebSocket na porta <code>8765</code>.</li>
+              <li>Conecte o celular na <strong>mesma rede Wi-Fi</strong> do computador.</li>
+              <li>
+                No app Android, abra o painel lateral, informe <code>ws://IP-DO-SEU-PC:8765</code> e clique
+                em <strong>Conectar</strong>.
+              </li>
+            </ol>
+            <div class="help-tip">
+              Você também pode usar <strong>Exportar JSON</strong> no PC e <strong>Importar</strong> no celular
+              para transferir seu histórico de mapas e perfis.
+            </div>
+          </section>
+        }
+      }
+    </div>
+  </div>
+</div>
+

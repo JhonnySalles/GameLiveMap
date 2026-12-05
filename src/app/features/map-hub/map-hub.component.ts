@@ -14,14 +14,19 @@ import {
   projectGameToMap
 } from '../../core/models/telemetry.model';
 import { HistoryService } from '../../core/services/history.service';
-import { EmulatorBridgeService, PlatformService } from '../../core/services/platform.service';
+import {
+  EmulatorBridgeService,
+  OpenWindowProcess,
+  PlatformService
+} from '../../core/services/platform.service';
+import { HelpModalComponent } from '../help-modal/help-modal.component';
 
 const DRAWER_WIDTH_PX = 410;
 
 @Component({
   selector: 'app-map-hub',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, HelpModalComponent],
   templateUrl: './map-hub.component.html',
   styleUrl: './map-hub.component.scss'
 })
@@ -31,6 +36,10 @@ export class MapHubComponent {
   readonly bridge = inject(EmulatorBridgeService);
 
   readonly drawerOpen = signal<boolean>(false);
+  readonly helpOpen = signal<boolean>(false);
+  readonly openWindowsVisible = signal<boolean>(false);
+  readonly openWindowsLoading = signal<boolean>(false);
+  readonly openWindows = signal<OpenWindowProcess[]>([]);
   readonly presets = QUICK_MAP_PRESETS;
   readonly playerIcons = PLAYER_ICONS;
   readonly history = this.historyService.profiles;
@@ -45,6 +54,7 @@ export class MapHubComponent {
   readonly scanExactValue = signal<string>('0');
   readonly scanStartHex = signal<string>('0x00100000');
   readonly scanEndHex = signal<string>('0x02000000');
+  readonly activeScanKey = signal<string | null>(null);
   readonly remoteWsUrl = signal<string>('ws://192.168.0.10:8765');
 
   readonly projectedPosition = computed(() => {
@@ -74,6 +84,12 @@ export class MapHubComponent {
   });
 
   constructor() {
+    effect(() => {
+      if (!this.bridge.scanState().scanning) {
+        this.activeScanKey.set(null);
+      }
+    });
+
     // Atualiza o marcador no WebContentsView sempre que a telemetria ou calibração mudar
     effect(() => {
       const pos = this.projectedPosition();
@@ -123,6 +139,69 @@ export class MapHubComponent {
     if (window.gameLiveMapDesktop?.setDrawerWidth) {
       void window.gameLiveMapDesktop.setDrawerWidth(next ? DRAWER_WIDTH_PX : 0);
     }
+  }
+
+  openHelp(): void {
+    this.helpOpen.set(true);
+    if (window.gameLiveMapDesktop?.setMapVisible) {
+      void window.gameLiveMapDesktop.setMapVisible(false);
+    }
+  }
+
+  closeHelp(): void {
+    this.helpOpen.set(false);
+    if (window.gameLiveMapDesktop?.setMapVisible) {
+      void window.gameLiveMapDesktop.setMapVisible(true);
+    }
+  }
+
+  async toggleOpenWindows(): Promise<void> {
+    const next = !this.openWindowsVisible();
+    this.openWindowsVisible.set(next);
+    if (next) {
+      await this.refreshOpenWindows();
+    }
+  }
+
+  async refreshOpenWindows(): Promise<void> {
+    if (!window.gameLiveMapDesktop?.listOpenWindows) {
+      return;
+    }
+    this.openWindowsLoading.set(true);
+    try {
+      const list = await window.gameLiveMapDesktop.listOpenWindows();
+      this.openWindows.set(list);
+    } finally {
+      this.openWindowsLoading.set(false);
+    }
+  }
+
+  async selectOpenWindow(proc: OpenWindowProcess): Promise<void> {
+    const emulator: EmulatorType =
+      proc.detectedEmulator ??
+      (this.activeProfile().emulator === 'none' ? 'pcsx2' : this.activeProfile().emulator);
+    const defaultPort = emulator === 'pcsx2' ? 28011 : 55355;
+
+    this.activeProfile.update((p) => ({
+      ...p,
+      emulator,
+      port: p.emulator === emulator && p.port ? p.port : defaultPort,
+      executablePath: proc.executablePath || p.executablePath
+    }));
+
+    this.openWindowsVisible.set(false);
+
+    if (proc.executablePath && window.gameLiveMapDesktop?.checkEmulatorConfig) {
+      const check = await window.gameLiveMapDesktop.checkEmulatorConfig(
+        proc.executablePath,
+        emulator
+      );
+      if (check.warning) {
+        this.notify(check.warning);
+      }
+    }
+
+    await this.connectAndValidateEmulator();
   }
 
   applyPreset(preset: QuickMapPreset, openImmediately = true): void {
@@ -225,6 +304,22 @@ export class MapHubComponent {
       await this.bridge.startPolling(this.activeProfile().memoryConfig);
       this.notify('Leitura contínua de memória iniciada.');
     }
+  }
+
+  async handleScanButton(
+    mode: 'first' | 'next',
+    condition: ScanCondition,
+    key: string
+  ): Promise<void> {
+    if (this.bridge.scanState().scanning) {
+      if (this.activeScanKey() === key) {
+        await this.bridge.cancelScan();
+        this.notify('Busca pausada.');
+      }
+      return;
+    }
+    this.activeScanKey.set(key);
+    await this.runMemoryScan(mode, condition);
   }
 
   async runMemoryScan(mode: 'first' | 'next', condition: ScanCondition): Promise<void> {

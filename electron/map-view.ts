@@ -54,9 +54,16 @@ export class MapViewManager {
       return false;
     }
     const view = this.ensureView();
+    view.setVisible(true);
     this.updateBounds();
     await view.webContents.loadURL(trimmed);
     return true;
+  }
+
+  setVisible(visible: boolean): void {
+    if (this.mapView && !this.mainWindow.isDestroyed()) {
+      this.mapView.setVisible(visible);
+    }
   }
 
   setDrawerWidth(widthPx: number): void {

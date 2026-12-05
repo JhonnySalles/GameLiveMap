@@ -2,7 +2,8 @@
   "$schema": "./node_modules/@angular/cli/lib/config/schema.json",
   "version": 1,
   "cli": {
-    "packageManager": "yarn"
+    "packageManager": "yarn",
+    "analytics": "599454cf-725f-41db-b6a3-379ec58be170"
   },
   "newProjectRoot": "projects",
   "projects": {

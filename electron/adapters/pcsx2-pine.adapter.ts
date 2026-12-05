@@ -19,15 +19,27 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
   async connect(host: string, port: number): Promise<AdapterStatus> {
     await this.disconnect();
 
-    try {
-      await this.openSocket(host, port);
-    } catch {
+    const hostsToTry =
+      host === '127.0.0.1' || host === 'localhost' ? [host, '::1'] : [host];
+
+    let connected = false;
+    for (const targetHost of hostsToTry) {
+      try {
+        await this.openSocket(targetHost, port);
+        connected = true;
+        break;
+      } catch {
+        // Tenta próximo endereço (ex: ::1)
+      }
+    }
+
+    if (!connected) {
       return {
         connected: false,
         memoryValid: false,
         emulator: 'pcsx2',
         warning:
-          'Não foi possível conectar ao PCSX2 (PINE). Verifique se o emulador está aberto e se "Enable PINE (IPC)" está ativo em Configurações > Avançado.'
+          `Não foi possível conectar ao PCSX2 (PINE) em ${host}:${port}. Verifique se o emulador está aberto e se "Enable PINE (IPC)" está ativado em Configurações > Avançado.`
       };
     }
 
@@ -37,6 +49,7 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
       const testRead = await this.readBytes(0x00000000, 4);
 
       if (!testRead) {
+        await this.disconnect();
         return {
           connected: true,
           memoryValid: false,
@@ -55,12 +68,15 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
         gameId: gameId || undefined,
         gameTitle: gameTitle || undefined
       };
-    } catch {
+    } catch (err) {
+      await this.disconnect();
+      const reason = err instanceof Error ? err.message : 'sem resposta';
       return {
         connected: true,
         memoryValid: false,
         emulator: 'pcsx2',
-        warning: 'Conectado à porta do PCSX2, mas o protocolo PINE não respondeu corretamente.'
+        warning:
+          `Conectado à porta ${port} do PCSX2, mas o protocolo PINE não respondeu (${reason}). Verifique se há um jogo em execução (não pausado) ou reinicie o PCSX2 para liberar conexões antigas.`
       };
     }
   }
@@ -94,6 +110,7 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
       sock.connect(port, host, () => {
         sock.removeListener('error', onError);
         sock.setTimeout(0);
+        sock.setNoDelay(true);
         this.socket = sock;
 
         sock.on('data', (chunk: Buffer) => {
@@ -227,6 +244,34 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
   async readFloat32(address: number): Promise<number | null> {
     const buf = await this.readBytes(address, 4);
     return buf ? buf.readFloatLE(0) : null;
+  }
+
+  async readAddressesFloat32(addresses: number[]): Promise<(number | null)[]> {
+    if (addresses.length === 0) {
+      return [];
+    }
+    const BATCH = 512;
+    const out: (number | null)[] = new Array(addresses.length).fill(null);
+
+    for (let start = 0; start < addresses.length; start += BATCH) {
+      const slice = addresses.slice(start, start + BATCH);
+      const payload = Buffer.allocUnsafe(slice.length * 5);
+      for (let i = 0; i < slice.length; i++) {
+        payload.writeUInt8(MSG_READ32, i * 5);
+        payload.writeUInt32LE(slice[i] >>> 0, i * 5 + 1);
+      }
+      try {
+        const reply = await this.sendPacket(payload);
+        if (reply.length >= 5 + slice.length * 4 && reply.readUInt8(4) === IPC_OK) {
+          for (let i = 0; i < slice.length; i++) {
+            out[start + i] = reply.readFloatLE(5 + i * 4);
+          }
+        }
+      } catch {
+        // Mantém null para o lote em caso de erro
+      }
+    }
+    return out;
   }
 
   async getVersion(): Promise<string> {

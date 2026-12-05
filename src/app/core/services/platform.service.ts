@@ -12,6 +12,14 @@ import {
 
 export type AppPlatform = 'desktop-electron' | 'mobile-android' | 'web';
 
+export interface OpenWindowProcess {
+  pid: number;
+  processName: string;
+  windowTitle: string;
+  executablePath?: string;
+  detectedEmulator?: 'pcsx2' | 'retroarch';
+}
+
 export interface DesktopBridge {
   getInfo: () => Promise<{
     runtime: 'electron';
@@ -23,6 +31,7 @@ export interface DesktopBridge {
   openExternalMap: (url: string) => Promise<boolean>;
   // Controles de WebContentsView do mapa
   loadMapView: (url: string) => Promise<boolean>;
+  setMapVisible: (visible: boolean) => Promise<void>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
   centerMapOnPlayer: () => Promise<boolean>;
   updateMapMarker: (payload: {
@@ -38,6 +47,7 @@ export interface DesktopBridge {
   onMapUrlChanged: (cb: (url: string) => void) => void;
   // Emulador / Worker / Storage
   pickExecutable: () => Promise<string | null>;
+  listOpenWindows: () => Promise<OpenWindowProcess[]>;
   launchExecutable: (exePath: string) => Promise<{ ok: boolean; error?: string }>;
   checkEmulatorConfig: (exePath: string, emulator: EmulatorType) => Promise<{ ok: boolean; warning?: string }>;
   connectEmulator: (params: { emulator: EmulatorType; host: string; port: number }) => Promise<EmulatorConnectionStatus>;
@@ -51,6 +61,7 @@ export interface DesktopBridge {
     startHex?: string;
     endHex?: string;
   }) => Promise<void>;
+  cancelScan: () => Promise<void>;
   resetScan: () => Promise<void>;
   onWorkerEvent: (callback: (event: { type: string; payload?: unknown }) => void) => void;
   saveProfiles: (profiles: GameProfile[]) => Promise<void>;
@@ -198,6 +209,12 @@ export class EmulatorBridgeService {
       return;
     }
     await window.gameLiveMapDesktop.runScan(params);
+  }
+
+  async cancelScan(): Promise<void> {
+    if (window.gameLiveMapDesktop?.cancelScan) {
+      await window.gameLiveMapDesktop.cancelScan();
+    }
   }
 
   async resetScan(): Promise<void> {

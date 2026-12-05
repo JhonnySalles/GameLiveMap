@@ -26,6 +26,7 @@ let activeAdapter: EmulatorAdapter | null = null;
 let currentGameId: string | undefined;
 let pollTimer: NodeJS.Timeout | null = null;
 let pollInFlight = false;
+let scanRunning = false;
 
 const scanner = new MemoryScanner();
 const wsBroadcaster = new WsBroadcaster();
@@ -170,6 +171,10 @@ if (parentPort) {
       }
 
       case 'run-scan': {
+        if (scanRunning) {
+          post('rpc:reply', false, req.requestId);
+          return;
+        }
         if (!activeAdapter) {
           post('scan:update', {
             scanning: false,
@@ -189,22 +194,33 @@ if (parentPort) {
           endHex?: string;
         };
 
-        if (mode === 'first') {
-          const start = parseHex(startHex) || 0x00100000;
-          const end = parseHex(endHex) || 0x02000000;
-          await scanner.firstScan(
-            activeAdapter,
-            start,
-            end,
-            condition === 'exact' ? 'exact' : 'unknown',
-            value,
-            (state) => post('scan:update', state)
-          );
-        } else {
-          await scanner.nextScan(activeAdapter, condition, value, (state) =>
-            post('scan:update', state)
-          );
+        scanRunning = true;
+        try {
+          if (mode === 'first') {
+            const start = parseHex(startHex) || 0x00100000;
+            const end = parseHex(endHex) || 0x02000000;
+            await scanner.firstScan(
+              activeAdapter,
+              start,
+              end,
+              condition === 'exact' ? 'exact' : 'unknown',
+              value,
+              (state) => post('scan:update', state)
+            );
+          } else {
+            await scanner.nextScan(activeAdapter, condition, value, (state) =>
+              post('scan:update', state)
+            );
+          }
+        } finally {
+          scanRunning = false;
         }
+        post('rpc:reply', true, req.requestId);
+        break;
+      }
+
+      case 'cancel-scan': {
+        scanner.cancel();
         post('rpc:reply', true, req.requestId);
         break;
       }

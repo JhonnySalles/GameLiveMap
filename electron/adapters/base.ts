@@ -14,5 +14,6 @@ export interface EmulatorAdapter {
   readBytes(address: number, length: number): Promise<Buffer | null>;
   readUint32(address: number): Promise<number | null>;
   readFloat32(address: number): Promise<number | null>;
+  readAddressesFloat32?(addresses: number[]): Promise<(number | null)[]>;
 }
 
