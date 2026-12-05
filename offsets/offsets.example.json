@@ -1,0 +1,16 @@
+{
+  "$schema": "Modelo de offsets de memória por Game ID e versão da ISO (etapa futura)",
+  "SLUS-20062_1.40": {
+    "game": "Grand Theft Auto III (NTSC-U v1.40)",
+    "emulator": "pcsx2",
+    "player_ptr": "0x0035B8C0",
+    "offset_x": "0x34",
+    "offset_y": "0x38",
+    "offset_z": "0x3C",
+    "calibration": {
+      "pointA": { "gameX": 0, "gameY": 0, "mapX": 0, "mapY": 0 },
+      "pointB": { "gameX": 1000, "gameY": -1000, "mapX": 100, "mapY": -100 }
+    }
+  }
+}
+

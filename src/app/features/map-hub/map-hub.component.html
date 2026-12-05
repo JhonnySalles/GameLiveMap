@@ -1,0 +1,340 @@
+<div class="app-shell">
+  <!-- Barra superior fixa sobre o mapa (itens 1, 2.2, 2.3) -->
+  <header class="top-bar">
+    <div class="top-left">
+      <span class="brand-name">GameLiveMap</span>
+      <span class="platform-pill">{{ platformLabel() }}</span>
+      <span class="profile-label">{{ activeProfile().title }}</span>
+    </div>
+
+    <div class="top-actions">
+      @if (bridge.status().connected && !bridge.status().memoryValid) {
+        <span class="status-pill warn">Aviso: Sem leitura de memória</span>
+      } @else if (bridge.status().connected && bridge.status().memoryValid) {
+        <span class="status-pill ok">
+          {{ activeProfile().gameId || 'Conectado' }}
+          @if (projectedPosition(); as pos) {
+            | X: {{ pos.rawX.toFixed(1) }} Y: {{ pos.rawY.toFixed(1) }}
+          }
+        </span>
+      } @else {
+        <span class="status-pill idle">Emulador desconectado</span>
+      }
+
+      <button type="button" class="btn-secondary" (click)="centerOnPlayer()">
+        Localizar Jogador
+      </button>
+
+      <!-- Item 1: Botão no lado superior direito para abrir/fechar a aba -->
+      <button type="button" class="btn-primary" (click)="toggleDrawer()">
+        {{ drawerOpen() ? 'Fechar Painel' : 'Configurar / Histórico' }}
+      </button>
+    </div>
+  </header>
+
+  <!-- Área central do Mapa (no Electron a WebContentsView preenche esta área) -->
+  <main class="map-viewport" [class.drawer-open]="drawerOpen()">
+    @if (!isDesktop || !mapLoaded()) {
+      <div class="map-placeholder">
+        <div class="placeholder-card">
+          <h2>{{ activeProfile().title }}</h2>
+          <p class="muted">{{ activeProfile().mapUrl }}</p>
+          <div class="placeholder-actions">
+            <button type="button" class="btn-primary" (click)="loadMap()">
+              {{ isDesktop ? 'Carregar Mapa Aqui' : 'Abrir Mapa no Navegador' }}
+            </button>
+            <button type="button" class="btn-secondary" (click)="toggleDrawer()">
+              {{ drawerOpen() ? 'Ocultar Painel' : 'Abrir Configurações' }}
+            </button>
+          </div>
+          <p class="hint">
+            @if (isDesktop) {
+              No Windows (.exe), o mapa abre embutido nesta área com o pino do jogador arrastável.
+            } @else {
+              Conecte-se ao GameLiveMap do PC via WebSocket LAN ou use o userscript no navegador.
+            }
+          </p>
+        </div>
+      </div>
+    }
+  </main>
+
+  <!-- Aba lateral retrátil direita (itens 1.2 a 1.7) -->
+  @if (drawerOpen()) {
+    <aside class="drawer">
+      @if (feedbackMessage()) {
+        <div class="toast">{{ feedbackMessage() }}</div>
+      }
+
+      <!-- 1.2 Site, Botões Iniciais e Título + 1.3 Histórico Rápido -->
+      <section class="card">
+        <h3>1. Site do Mapa & Título</h3>
+        <label>Título para o Histórico</label>
+        <input
+          type="text"
+          [(ngModel)]="activeProfile().title"
+          placeholder="Ex: GTA III - Liberty City"
+        />
+
+        <label>Link do Mapa (MapGenie / JeanRopke)</label>
+        <div class="row">
+          <input type="url" [(ngModel)]="activeProfile().mapUrl" placeholder="https://..." />
+          <button type="button" class="btn-primary" (click)="loadMap()">Abrir</button>
+        </div>
+
+        <div class="preset-grid">
+          @for (preset of presets; track preset.id) {
+            <button type="button" class="btn-chip" (click)="applyPreset(preset)">
+              {{ preset.label }}
+            </button>
+          }
+        </div>
+
+        <div class="row mt-sm">
+          <button type="button" class="btn-secondary" (click)="saveCurrentToHistory(false)">
+            Salvar no Histórico
+          </button>
+          <button type="button" class="btn-secondary" (click)="saveCurrentToHistory(true)">
+            Salvar como Novo
+          </button>
+        </div>
+      </section>
+
+      <!-- 1.4 Vínculo com PCSX2 / RetroArch & 1.45 Validação -->
+      <section class="card">
+        <h3>2. Emulador (PCSX2 / RetroArch)</h3>
+        @if (isDesktop) {
+          <div class="row">
+            <select
+              [ngModel]="activeProfile().emulator"
+              (ngModelChange)="onEmulatorChange($event)"
+            >
+              <option value="pcsx2">PCSX2 (PINE TCP)</option>
+              <option value="retroarch">RetroArch (UDP)</option>
+            </select>
+            <input type="text" [(ngModel)]="activeProfile().host" placeholder="127.0.0.1" />
+            <input type="number" [(ngModel)]="activeProfile().port" class="w-port" />
+          </div>
+
+          <div class="row">
+            <button type="button" class="btn-secondary" (click)="pickEmulatorExe()">
+              Selecionar .exe
+            </button>
+            <button type="button" class="btn-secondary" (click)="launchEmulatorExe()">
+              Abrir Programa
+            </button>
+            <button type="button" class="btn-primary" (click)="connectAndValidateEmulator()">
+              Vincular
+            </button>
+          </div>
+
+          @if (activeProfile().executablePath) {
+            <span class="hint truncate">{{ activeProfile().executablePath }}</span>
+          }
+
+          @if (bridge.status().warning) {
+            <div class="alert-warn">{{ bridge.status().warning }}</div>
+          }
+
+          <label>Código do Jogo (Game ID — detectado ou editável)</label>
+          <input
+            type="text"
+            [(ngModel)]="activeProfile().gameId"
+            placeholder="Ex: SLUS-20062"
+          />
+        } @else {
+          <label>WebSocket do PC na rede Wi-Fi</label>
+          <div class="row">
+            <input type="text" [(ngModel)]="remoteWsUrl" placeholder="ws://192.168.0.10:8765" />
+            <button
+              type="button"
+              class="btn-primary"
+              (click)="bridge.connectRemoteWebSocket(remoteWsUrl())"
+            >
+              Conectar
+            </button>
+          </div>
+          @if (bridge.status().warning) {
+            <div class="alert-warn">{{ bridge.status().warning }}</div>
+          }
+        }
+      </section>
+
+      <!-- 1.5 Personagem: Endereço de Memória ou Busca -->
+      <section class="card">
+        <h3>3. Personagem (Memória & Busca)</h3>
+        <div class="grid-2">
+          <div>
+            <label>Base / Ponteiro (Hex)</label>
+            <input type="text" [(ngModel)]="activeProfile().memoryConfig.addressHex" />
+          </div>
+          <div>
+            <label>Tipo de Leitura</label>
+            <select [(ngModel)]="activeProfile().memoryConfig.isPointer">
+              <option [ngValue]="true">Ponteiro Estático</option>
+              <option [ngValue]="false">Endereço Direto</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div>
+            <label>Off X</label>
+            <input type="text" [(ngModel)]="activeProfile().memoryConfig.offsetX" />
+          </div>
+          <div>
+            <label>Off Y</label>
+            <input type="text" [(ngModel)]="activeProfile().memoryConfig.offsetY" />
+          </div>
+          <div>
+            <label>Off Z</label>
+            <input type="text" [(ngModel)]="activeProfile().memoryConfig.offsetZ" />
+          </div>
+          <div>
+            <label>Poll (ms)</label>
+            <input type="number" [(ngModel)]="activeProfile().memoryConfig.pollIntervalMs" />
+          </div>
+        </div>
+
+        @if (isDesktop) {
+          <div class="row">
+            <button type="button" class="btn-primary" (click)="toggleMemoryPolling()">
+              {{ bridge.pollingActive() ? 'Pausar Leitura' : 'Ler Posição ao Vivo' }}
+            </button>
+          </div>
+
+          <div class="scanner-box">
+            <div class="row">
+              <input type="text" [(ngModel)]="scanStartHex" placeholder="Início 0x..." />
+              <input type="text" [(ngModel)]="scanEndHex" placeholder="Fim 0x..." />
+              <input type="text" [(ngModel)]="scanExactValue" placeholder="Valor" />
+            </div>
+            <div class="preset-grid">
+              <button type="button" class="btn-chip" (click)="runMemoryScan('first', 'unknown')">
+                1ª Busca (Desconhecido)
+              </button>
+              <button type="button" class="btn-chip" (click)="runMemoryScan('first', 'exact')">
+                1ª Busca (Exato)
+              </button>
+              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'changed')">
+                Mudou
+              </button>
+              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'unchanged')">
+                Parado
+              </button>
+              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'increased')">
+                Subiu
+              </button>
+              <button type="button" class="btn-chip" (click)="runMemoryScan('next', 'decreased')">
+                Desceu
+              </button>
+              <button type="button" class="btn-chip" (click)="bridge.resetScan()">Limpar</button>
+            </div>
+
+            @if (bridge.scanState().totalFound > 0 || bridge.scanState().scanning) {
+              <p class="hint">
+                {{ bridge.scanState().scanning ? 'Escaneando...' : 'Encontrados:' }}
+                {{ bridge.scanState().totalFound }} ({{ bridge.scanState().progress }}%)
+              </p>
+              <div class="scan-results">
+                @for (cand of bridge.scanState().candidates; track cand.addressHex) {
+                  <div class="scan-row">
+                    <code>{{ cand.addressHex }} = {{ cand.value.toFixed(3) }}</code>
+                    <button
+                      type="button"
+                      class="btn-chip"
+                      (click)="applyCandidateAsXyz(cand.addressHex, true)"
+                    >
+                      Usar X/Y/Z
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </section>
+
+      <!-- 1.6 Reposicionamento no Mapa & 2.4 Diferença por Arraste + Seletor de Ícone PNG -->
+      <section class="card">
+        <h3>4. Reposicionamento & Ícone</h3>
+
+        <label>Ícone do Jogador (PNG)</label>
+        <div class="icon-picker">
+          @for (icon of playerIcons; track icon.id) {
+            <button
+              type="button"
+              class="icon-choice"
+              [class.active]="activeProfile().playerIconId === icon.id"
+              [title]="icon.label"
+              (click)="selectPlayerIcon(icon)"
+            >
+              <img [src]="'assets/player-icons/' + icon.fileName" [alt]="icon.label" />
+              <span>{{ icon.label }}</span>
+            </button>
+          }
+        </div>
+
+        <div class="grid-2 mt-sm">
+          <div>
+            <label>Diferença ΔX (Arraste)</label>
+            <input type="number" step="0.5" [(ngModel)]="activeProfile().calibration.adjustOffsetX" />
+          </div>
+          <div>
+            <label>Diferença ΔY (Arraste)</label>
+            <input type="number" step="0.5" [(ngModel)]="activeProfile().calibration.adjustOffsetY" />
+          </div>
+          <div>
+            <label>Escala X</label>
+            <input type="number" step="0.01" [(ngModel)]="activeProfile().calibration.scaleX" />
+          </div>
+          <div>
+            <label>Escala Y</label>
+            <input type="number" step="0.01" [(ngModel)]="activeProfile().calibration.scaleY" />
+          </div>
+        </div>
+        <div class="row mt-sm">
+          <button type="button" class="btn-secondary" (click)="captureMemoryPointAsBase()">
+            Capturar Base
+          </button>
+          <button type="button" class="btn-primary" (click)="plotTestMarkerOnMap()">
+            Plotar Ícone no Mapa
+          </button>
+        </div>
+      </section>
+
+      <!-- 1.7 Gravação Completa & Recuperação do Histórico -->
+      <section class="card">
+        <h3>5. Histórico Salvo</h3>
+        <div class="row">
+          <button type="button" class="btn-primary" (click)="saveCurrentToHistory(false)">
+            Gravar Tudo
+          </button>
+          <button type="button" class="btn-secondary" (click)="exportHistoryJson()">
+            Exportar JSON
+          </button>
+          <label class="btn-secondary file-btn">
+            Importar
+            <input type="file" accept="application/json" (change)="onImportJsonFile($event)" hidden />
+          </label>
+        </div>
+
+        <div class="history-list">
+          @for (item of history(); track item.id) {
+            <div class="history-item">
+              <div class="history-info" (click)="loadFromHistory(item)">
+                <strong>{{ item.title }}</strong>
+                <span class="hint">{{ item.emulator.toUpperCase() }} • {{ item.gameId || 'Sem ID' }}</span>
+              </div>
+              <button type="button" class="btn-danger" (click)="deleteFromHistory(item.id)">
+                X
+              </button>
+            </div>
+          } @empty {
+            <p class="hint">Nenhum perfil gravado ainda.</p>
+          }
+        </div>
+      </section>
+    </aside>
+  }
+</div>

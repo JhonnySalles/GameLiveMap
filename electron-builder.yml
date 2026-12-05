@@ -1,0 +1,21 @@
+appId: com.gamelivemap.app
+productName: GameLiveMap
+directories:
+  output: release
+files:
+  - electron-dist/**/*
+  - dist/gamelivemap/browser/**/*
+  - offsets/**/*
+  - package.json
+  - "!node_modules/**/*"
+  - "node_modules/ws/**/*"
+asar: true
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  signAndEditExecutable: false
+portable:
+  artifactName: "${productName}-${version}-portable.${ext}"
+

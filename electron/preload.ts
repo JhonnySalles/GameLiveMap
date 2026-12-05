@@ -1,0 +1,42 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
+  getInfo: () => ipcRenderer.invoke('app:get-info'),
+  openExternalMap: (url: string) => ipcRenderer.invoke('map:open-external', url),
+  loadMapView: (url: string) => ipcRenderer.invoke('map:load-view', url),
+  setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
+  centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
+  updateMapMarker: (payload: {
+    mapX: number;
+    mapY: number;
+    angle?: number;
+    iconFileName?: string;
+    anchorBottom?: boolean;
+  }) => ipcRenderer.invoke('map:update-marker', payload),
+  setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) =>
+    ipcRenderer.invoke('map:set-icon', payload),
+  plotTestMarker: (payload: { iconFileName: string; anchorBottom?: boolean }) =>
+    ipcRenderer.invoke('map:plot-test-marker', payload),
+  onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => {
+    ipcRenderer.on('map:marker-dragged', (_event, data) => cb(data));
+  },
+  onMapUrlChanged: (cb: (url: string) => void) => {
+    ipcRenderer.on('map:url-changed', (_event, url) => cb(url));
+  },
+  pickExecutable: () => ipcRenderer.invoke('emulator:pick-exe'),
+  launchExecutable: (exePath: string) => ipcRenderer.invoke('emulator:launch-exe', exePath),
+  checkEmulatorConfig: (exePath: string, emulator: string) =>
+    ipcRenderer.invoke('emulator:check-config', exePath, emulator),
+  connectEmulator: (params: { emulator: string; host: string; port: number }) =>
+    ipcRenderer.invoke('emulator:connect', params),
+  disconnectEmulator: () => ipcRenderer.invoke('emulator:disconnect'),
+  startPolling: (config: unknown) => ipcRenderer.invoke('emulator:start-polling', config),
+  stopPolling: () => ipcRenderer.invoke('emulator:stop-polling'),
+  runScan: (params: unknown) => ipcRenderer.invoke('emulator:run-scan', params),
+  resetScan: () => ipcRenderer.invoke('emulator:reset-scan'),
+  onWorkerEvent: (callback: (event: { type: string; payload?: unknown }) => void) => {
+    ipcRenderer.on('worker:event', (_event, data) => callback(data));
+  },
+  saveProfiles: (profiles: unknown[]) => ipcRenderer.invoke('storage:save-profiles', profiles),
+  loadProfiles: () => ipcRenderer.invoke('storage:load-profiles')
+});

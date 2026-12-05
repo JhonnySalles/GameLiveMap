@@ -1,0 +1,260 @@
+import { Injectable, signal } from '@angular/core';
+import { Capacitor } from '@capacitor/core';
+import { GameProfile } from '../models/game-profile.model';
+import {
+  EmulatorConnectionStatus,
+  EmulatorType,
+  MemoryConfig,
+  PlayerTelemetry,
+  ScanCondition,
+  ScanState
+} from '../models/telemetry.model';
+
+export type AppPlatform = 'desktop-electron' | 'mobile-android' | 'web';
+
+export interface DesktopBridge {
+  getInfo: () => Promise<{
+    runtime: 'electron';
+    version: string;
+    electron: string;
+    node: string;
+    workerActive: boolean;
+  }>;
+  openExternalMap: (url: string) => Promise<boolean>;
+  // Controles de WebContentsView do mapa
+  loadMapView: (url: string) => Promise<boolean>;
+  setDrawerWidth: (widthPx: number) => Promise<void>;
+  centerMapOnPlayer: () => Promise<boolean>;
+  updateMapMarker: (payload: {
+    mapX: number;
+    mapY: number;
+    angle?: number;
+    iconFileName?: string;
+    anchorBottom?: boolean;
+  }) => Promise<void>;
+  setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<void>;
+  plotTestMarker: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<boolean>;
+  onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => void;
+  onMapUrlChanged: (cb: (url: string) => void) => void;
+  // Emulador / Worker / Storage
+  pickExecutable: () => Promise<string | null>;
+  launchExecutable: (exePath: string) => Promise<{ ok: boolean; error?: string }>;
+  checkEmulatorConfig: (exePath: string, emulator: EmulatorType) => Promise<{ ok: boolean; warning?: string }>;
+  connectEmulator: (params: { emulator: EmulatorType; host: string; port: number }) => Promise<EmulatorConnectionStatus>;
+  disconnectEmulator: () => Promise<void>;
+  startPolling: (config: MemoryConfig) => Promise<void>;
+  stopPolling: () => Promise<void>;
+  runScan: (params: {
+    mode: 'first' | 'next';
+    condition: ScanCondition;
+    value?: number;
+    startHex?: string;
+    endHex?: string;
+  }) => Promise<void>;
+  resetScan: () => Promise<void>;
+  onWorkerEvent: (callback: (event: { type: string; payload?: unknown }) => void) => void;
+  saveProfiles: (profiles: GameProfile[]) => Promise<void>;
+  loadProfiles: () => Promise<GameProfile[]>;
+}
+
+declare global {
+  interface Window {
+    gameLiveMapDesktop?: DesktopBridge;
+  }
+}
+
+@Injectable({ providedIn: 'root' })
+export class PlatformService {
+  readonly platform = signal<AppPlatform>(this.detectPlatform());
+  readonly workerActive = signal<boolean>(false);
+
+  constructor() {
+    void this.loadDesktopInfo();
+  }
+
+  private detectPlatform(): AppPlatform {
+    if (typeof window !== 'undefined' && window.gameLiveMapDesktop) {
+      return 'desktop-electron';
+    }
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      return 'mobile-android';
+    }
+    return 'web';
+  }
+
+  private async loadDesktopInfo(): Promise<void> {
+    if (typeof window !== 'undefined' && window.gameLiveMapDesktop) {
+      try {
+        const info = await window.gameLiveMapDesktop.getInfo();
+        this.workerActive.set(info.workerActive);
+      } catch {
+        this.workerActive.set(false);
+      }
+    }
+  }
+
+  get isDesktop(): boolean {
+    return this.platform() === 'desktop-electron';
+  }
+
+  async openMapUrl(url: string): Promise<void> {
+    if (typeof window !== 'undefined' && window.gameLiveMapDesktop) {
+      await window.gameLiveMapDesktop.loadMapView(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+@Injectable({ providedIn: 'root' })
+export class EmulatorBridgeService {
+  readonly status = signal<EmulatorConnectionStatus>({
+    connected: false,
+    memoryValid: false,
+    emulator: 'none'
+  });
+
+  readonly telemetry = signal<PlayerTelemetry | null>(null);
+  readonly pollingActive = signal<boolean>(false);
+  readonly scanState = signal<ScanState>({
+    scanning: false,
+    progress: 0,
+    totalFound: 0,
+    candidates: []
+  });
+
+  private wsClient: WebSocket | null = null;
+  readonly remoteWsConnected = signal<boolean>(false);
+
+  constructor() {
+    this.registerDesktopListeners();
+  }
+
+  private registerDesktopListeners(): void {
+    const bridge = typeof window !== 'undefined' ? window.gameLiveMapDesktop : undefined;
+    if (!bridge?.onWorkerEvent) {
+      return;
+    }
+    bridge.onWorkerEvent((evt) => {
+      if (evt.type === 'emulator:status' && evt.payload) {
+        this.status.set(evt.payload as EmulatorConnectionStatus);
+      } else if (evt.type === 'telemetry:update' && evt.payload) {
+        this.telemetry.set(evt.payload as PlayerTelemetry);
+      } else if (evt.type === 'scan:update' && evt.payload) {
+        this.scanState.set(evt.payload as ScanState);
+      }
+    });
+  }
+
+  async connectDesktop(emulator: EmulatorType, host: string, port: number): Promise<EmulatorConnectionStatus> {
+    const bridge = window.gameLiveMapDesktop;
+    if (!bridge) {
+      const offline: EmulatorConnectionStatus = {
+        connected: false,
+        memoryValid: false,
+        emulator,
+        warning: 'Conexão direta com emulador disponível apenas no app Windows (.exe). Use o WebSocket LAN no celular/navegador.'
+      };
+      this.status.set(offline);
+      return offline;
+    }
+    const res = await bridge.connectEmulator({ emulator, host, port });
+    this.status.set(res);
+    return res;
+  }
+
+  async disconnectDesktop(): Promise<void> {
+    this.pollingActive.set(false);
+    if (window.gameLiveMapDesktop) {
+      await window.gameLiveMapDesktop.stopPolling();
+      await window.gameLiveMapDesktop.disconnectEmulator();
+    }
+    this.status.set({ connected: false, memoryValid: false, emulator: 'none' });
+  }
+
+  async startPolling(config: MemoryConfig): Promise<void> {
+    if (!window.gameLiveMapDesktop) {
+      return;
+    }
+    await window.gameLiveMapDesktop.startPolling(config);
+    this.pollingActive.set(true);
+  }
+
+  async stopPolling(): Promise<void> {
+    if (window.gameLiveMapDesktop) {
+      await window.gameLiveMapDesktop.stopPolling();
+    }
+    this.pollingActive.set(false);
+  }
+
+  async runScan(params: {
+    mode: 'first' | 'next';
+    condition: ScanCondition;
+    value?: number;
+    startHex?: string;
+    endHex?: string;
+  }): Promise<void> {
+    if (!window.gameLiveMapDesktop) {
+      return;
+    }
+    await window.gameLiveMapDesktop.runScan(params);
+  }
+
+  async resetScan(): Promise<void> {
+    this.scanState.set({ scanning: false, progress: 0, totalFound: 0, candidates: [] });
+    if (window.gameLiveMapDesktop) {
+      await window.gameLiveMapDesktop.resetScan();
+    }
+  }
+
+  connectRemoteWebSocket(wsUrl: string): void {
+    this.disconnectRemoteWebSocket();
+    try {
+      const ws = new WebSocket(wsUrl);
+      this.wsClient = ws;
+      ws.onopen = () => {
+        this.remoteWsConnected.set(true);
+        this.status.update((s) => ({ ...s, connected: true, warning: undefined }));
+      };
+      ws.onmessage = (msg) => {
+        try {
+          const data = JSON.parse(String(msg.data)) as PlayerTelemetry;
+          this.telemetry.set(data);
+          this.status.update((s) => ({
+            ...s,
+            connected: true,
+            memoryValid: true,
+            emulator: data.emulator ?? s.emulator,
+            gameId: data.gameId ?? s.gameId
+          }));
+        } catch {
+          // Ignora pacote malformado
+        }
+      };
+      ws.onerror = () => {
+        this.status.update((s) => ({
+          ...s,
+          connected: false,
+          warning: `Não foi possível conectar ao WebSocket (${wsUrl}). Verifique se o GameLiveMap .exe está aberto no PC.`
+        }));
+      };
+      ws.onclose = () => {
+        this.remoteWsConnected.set(false);
+      };
+    } catch (err) {
+      this.status.update((s) => ({
+        ...s,
+        connected: false,
+        warning: err instanceof Error ? err.message : 'Erro ao abrir WebSocket.'
+      }));
+    }
+  }
+
+  disconnectRemoteWebSocket(): void {
+    if (this.wsClient) {
+      this.wsClient.close();
+      this.wsClient = null;
+    }
+    this.remoteWsConnected.set(false);
+  }
+}

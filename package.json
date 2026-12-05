@@ -1,0 +1,68 @@
+{
+  "name": "gamelivemap",
+  "version": "0.1.0",
+  "description": "GameLiveMap — Mapa interativo em tempo real para emuladores (Web, Windows .exe e Android .apk)",
+  "author": "GameLiveMap",
+  "packageManager": "yarn@1.22.22",
+  "main": "electron-dist/main.js",
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "dev:desktop": "concurrently -k \"ng serve\" \"wait-on http://localhost:4200 && yarn build:electron && electron . --dev\"",
+    "build": "ng build",
+    "build:web": "ng build --configuration production",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:exe": "yarn build:web && yarn build:electron && electron-builder --win",
+    "cap:sync": "yarn build:web && yarn cap sync android",
+    "build:android": "yarn cap:sync && cd android && .\\gradlew.bat assembleDebug",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test"
+  },
+  "prettier": {
+    "printWidth": 100,
+    "singleQuote": true,
+    "overrides": [
+      {
+        "files": "*.html",
+        "options": {
+          "parser": "angular"
+        }
+      }
+    ]
+  },
+  "private": true,
+  "dependencies": {
+    "@angular/common": "^20.3.0",
+    "@angular/compiler": "^20.3.0",
+    "@angular/core": "^20.3.0",
+    "@angular/forms": "^20.3.0",
+    "@angular/platform-browser": "^20.3.0",
+    "@angular/router": "^20.3.0",
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/core": "^9.1.0",
+    "rxjs": "~7.8.0",
+    "tslib": "^2.3.0",
+    "ws": "^8.23.1",
+    "zone.js": "~0.15.0"
+  },
+  "devDependencies": {
+    "@angular/build": "^20.3.4",
+    "@angular/cli": "^20.3.4",
+    "@angular/compiler-cli": "^20.3.0",
+    "@capacitor/cli": "^8.6.3",
+    "@types/jasmine": "~5.1.0",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "concurrently": "^10.1.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "jasmine-core": "~5.9.0",
+    "karma": "~6.4.0",
+    "karma-chrome-launcher": "~3.2.0",
+    "karma-coverage": "~2.2.0",
+    "karma-jasmine": "~5.1.0",
+    "karma-jasmine-html-reporter": "~2.1.0",
+    "typescript": "~5.9.2",
+    "wait-on": "^9.5.1"
+  }
+}
