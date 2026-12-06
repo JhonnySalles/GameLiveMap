@@ -257,6 +257,8 @@ const PAGE_BRIDGE_SCRIPT = `
   let lastPos = null;
   let currentIconDataUrl = '';
   let currentAnchorBottom = false;
+  let isMarkerDragging = false;
+  let lastLeafletIconKey = '';
 
   function isLeafletMap(o) {
     return !!(
@@ -545,20 +547,35 @@ const PAGE_BRIDGE_SCRIPT = `
     if (window.L && typeof window.L.marker === 'function') {
       if (leafletCustomEl) { leafletCustomEl.remove(); leafletCustomEl = null; }
       if (!leafletMarker) {
+        lastLeafletIconKey = currentIconDataUrl + '|' + (currentAnchorBottom ? '1' : '0');
         leafletMarker = window.L.marker(latLng, {
           icon: buildLeafletIcon(window.L, pos.angle),
           draggable: true,
           autoPan: true
         }).addTo(map);
         leafletMarker.bindTooltip('Jogador (Arraste para ajustar)', { direction: 'top' });
+        leafletMarker.on('dragstart', function() {
+          isMarkerDragging = true;
+        });
         leafletMarker.on('dragend', function() {
+          isMarkerDragging = false;
           const ll = leafletMarker.getLatLng();
           lastPos = { mapX: ll.lng, mapY: ll.lat, angle: pos.angle };
           window.postMessage({ source: 'glm-page', type: 'marker-dragged', mapX: ll.lng, mapY: ll.lat }, '*');
         });
       } else {
         leafletMarker.setLatLng(latLng);
-        leafletMarker.setIcon(buildLeafletIcon(window.L, pos.angle));
+        const iconKey = currentIconDataUrl + '|' + (currentAnchorBottom ? '1' : '0');
+        if (iconKey !== lastLeafletIconKey) {
+          lastLeafletIconKey = iconKey;
+          leafletMarker.setIcon(buildLeafletIcon(window.L, pos.angle));
+        } else if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+          const el = leafletMarker.getElement && leafletMarker.getElement();
+          const img = el && el.querySelector ? el.querySelector('img') : null;
+          if (img) {
+            img.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
+          }
+        }
       }
       return true;
     }
@@ -588,8 +605,16 @@ const PAGE_BRIDGE_SCRIPT = `
       leafletCustomEl.appendChild(leafletCustomImg);
 
       let dragging = false;
+      function stopLeafletDrag() {
+        if (!dragging) return;
+        dragging = false;
+        isMarkerDragging = false;
+        leafletCustomEl.style.cursor = 'grab';
+        if (map.dragging && map.dragging.enable) map.dragging.enable();
+      }
       leafletCustomEl.addEventListener('pointerdown', function(e) {
         dragging = true;
+        isMarkerDragging = true;
         leafletCustomEl.style.cursor = 'grabbing';
         if (map.dragging && map.dragging.disable) map.dragging.disable();
         leafletCustomEl.setPointerCapture(e.pointerId);
@@ -607,9 +632,7 @@ const PAGE_BRIDGE_SCRIPT = `
       });
       leafletCustomEl.addEventListener('pointerup', function(e) {
         if (!dragging) return;
-        dragging = false;
-        leafletCustomEl.style.cursor = 'grab';
-        if (map.dragging && map.dragging.enable) map.dragging.enable();
+        stopLeafletDrag();
         const container = map.getContainer ? map.getContainer() : markerPane;
         const rect = container.getBoundingClientRect();
         const ll = map.containerPointToLatLng
@@ -620,6 +643,8 @@ const PAGE_BRIDGE_SCRIPT = `
         syncLeafletPanePos();
         window.postMessage({ source: 'glm-page', type: 'marker-dragged', mapX: ll.lng, mapY: ll.lat }, '*');
       });
+      leafletCustomEl.addEventListener('pointercancel', stopLeafletDrag);
+      leafletCustomEl.addEventListener('lostpointercapture', stopLeafletDrag);
 
       markerPane.appendChild(leafletCustomEl);
       map.on('move zoom viewreset zoomend', syncLeafletPanePos);
@@ -655,7 +680,11 @@ const PAGE_BRIDGE_SCRIPT = `
           .setLngLat([pos.mapX, pos.mapY])
           .addTo(map);
 
+        mapboxMarker.on('dragstart', function() {
+          isMarkerDragging = true;
+        });
         mapboxMarker.on('dragend', function() {
+          isMarkerDragging = false;
           const ll = mapboxMarker.getLngLat();
           lastPos = { mapX: ll.lng, mapY: ll.lat, angle: pos.angle };
           window.postMessage({ source: 'glm-page', type: 'marker-dragged', mapX: ll.lng, mapY: ll.lat }, '*');
@@ -687,8 +716,16 @@ const PAGE_BRIDGE_SCRIPT = `
       mapboxCustomEl.appendChild(mapboxCustomImg);
 
       let dragging = false;
+      function stopMapboxDrag() {
+        if (!dragging) return;
+        dragging = false;
+        isMarkerDragging = false;
+        mapboxCustomEl.style.cursor = 'grab';
+        if (map.dragPan && map.dragPan.enable) map.dragPan.enable();
+      }
       mapboxCustomEl.addEventListener('pointerdown', function(e) {
         dragging = true;
+        isMarkerDragging = true;
         mapboxCustomEl.style.cursor = 'grabbing';
         if (map.dragPan && map.dragPan.disable) map.dragPan.disable();
         mapboxCustomEl.setPointerCapture(e.pointerId);
@@ -702,9 +739,7 @@ const PAGE_BRIDGE_SCRIPT = `
       });
       mapboxCustomEl.addEventListener('pointerup', function(e) {
         if (!dragging) return;
-        dragging = false;
-        mapboxCustomEl.style.cursor = 'grab';
-        if (map.dragPan && map.dragPan.enable) map.dragPan.enable();
+        stopMapboxDrag();
         const rect = canvasContainer.getBoundingClientRect();
         const ll = map.unproject([e.clientX - rect.left, e.clientY - rect.top]);
         mapboxCustomLngLat = [ll.lng, ll.lat];
@@ -712,6 +747,8 @@ const PAGE_BRIDGE_SCRIPT = `
         syncCustomPos();
         window.postMessage({ source: 'glm-page', type: 'marker-dragged', mapX: ll.lng, mapY: ll.lat }, '*');
       });
+      mapboxCustomEl.addEventListener('pointercancel', stopMapboxDrag);
+      mapboxCustomEl.addEventListener('lostpointercapture', stopMapboxDrag);
 
       canvasContainer.appendChild(mapboxCustomEl);
       map.on('move', syncCustomPos);
@@ -757,6 +794,10 @@ const PAGE_BRIDGE_SCRIPT = `
     updateMarker(p) {
       if (p.iconDataUrl) currentIconDataUrl = p.iconDataUrl;
       if (typeof p.anchorBottom === 'boolean') currentAnchorBottom = p.anchorBottom;
+      if (isMarkerDragging) {
+        lastPos = p;
+        return true;
+      }
       const detected = detectMapEngine();
       if (!detected) return false;
       lastPos = p;
@@ -770,6 +811,7 @@ const PAGE_BRIDGE_SCRIPT = `
       currentIconDataUrl = p.iconDataUrl || '';
       currentAnchorBottom = !!p.anchorBottom;
       if (leafletMarker && window.L) {
+        lastLeafletIconKey = currentIconDataUrl + '|' + (currentAnchorBottom ? '1' : '0');
         leafletMarker.setIcon(buildLeafletIcon(window.L, lastPos && lastPos.angle));
       }
       if (leafletCustomImg && currentIconDataUrl) {
