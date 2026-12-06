@@ -523,7 +523,9 @@ export class MapHubComponent {
     if (!ok) {
       await this.refreshMapEngine();
       if (!this.mapEngineInfo().detected) {
-        this.notify('API do mapa ainda não detectada. Aguarde carregar e clique em Re-detectar API.');
+        this.notify(
+          `API do mapa não detectada (${this.mapEngineInfo().diagnostic ?? 'sem detalhes'}).`
+        );
       }
     } else {
       this.hasPlottedMarker.set(true);

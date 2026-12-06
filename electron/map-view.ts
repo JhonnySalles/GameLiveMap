@@ -14,16 +14,140 @@ const EARLY_HOOK_SCRIPT = `
 (function() {
   if (window.__glmEarlyHook) return;
   window.__glmEarlyHook = true;
+
+  const origBind = Function.prototype.bind;
+  function restoreBind() {
+    if (Function.prototype.bind === hookedBind) {
+      Function.prototype.bind = origBind;
+    }
+  }
+  function hookedBind(thisArg) {
+    if (thisArg && typeof thisArg === 'object') {
+      try {
+        if (
+          typeof thisArg.getCenter === 'function' &&
+          typeof thisArg.latLngToLayerPoint === 'function' &&
+          typeof thisArg.layerPointToLatLng === 'function' &&
+          typeof thisArg.getPanes === 'function' &&
+          typeof thisArg.on === 'function'
+        ) {
+          window.__glmLeafletMap = thisArg;
+          restoreBind();
+        } else if (
+          typeof thisArg.getCenter === 'function' &&
+          typeof thisArg.project === 'function' &&
+          typeof thisArg.unproject === 'function' &&
+          typeof thisArg.getCanvasContainer === 'function' &&
+          typeof thisArg.on === 'function'
+        ) {
+          window.__glmMapboxMap = thisArg;
+          restoreBind();
+        }
+      } catch (_) {}
+    }
+    return origBind.apply(this, arguments);
+  }
+  Function.prototype.bind = hookedBind;
+
   function hookLeaflet(L) {
-    if (!L || !L.Map || L.Map.prototype.__glmHooked) return;
+    if (!L) return;
+    if (typeof L.map === 'function' && !L.map.__glmFactoryHooked) {
+      const origFactory = L.map;
+      L.map = function(...args) {
+        const m = origFactory.apply(this, args);
+        if (m && typeof m.getCenter === 'function') {
+          window.__glmLeafletMap = m;
+          restoreAll();
+        }
+        return m;
+      };
+      L.map.__glmFactoryHooked = true;
+    }
+    if (!L.Map || L.Map.prototype.__glmProtoHooked) return;
     const origInit = L.Map.prototype.initialize;
     L.Map.prototype.initialize = function(...args) {
       const res = origInit.apply(this, args);
       window.__glmLeafletMap = this;
+      restoreAll();
       return res;
     };
-    L.Map.prototype.__glmHooked = true;
+    ['setView', 'addLayer', 'on', 'fire', 'invalidateSize'].forEach((method) => {
+      const orig = L.Map.prototype[method];
+      if (typeof orig === 'function') {
+        L.Map.prototype[method] = function(...args) {
+          if (
+            !window.__glmLeafletMap &&
+            this &&
+            typeof this.getCenter === 'function' &&
+            typeof this.getPanes === 'function'
+          ) {
+            window.__glmLeafletMap = this;
+            restoreAll();
+          }
+          return orig.apply(this, args);
+        };
+      }
+    });
+    L.Map.prototype.__glmProtoHooked = true;
   }
+
+  const origClassListAdd = DOMTokenList.prototype.add;
+  const classNameDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'className');
+  let leafletTimer = null;
+  function restoreAll() {
+    restoreBind();
+    if (DOMTokenList.prototype.add === hookedClassListAdd) {
+      DOMTokenList.prototype.add = origClassListAdd;
+    }
+    if (classNameDesc) {
+      try { Object.defineProperty(Element.prototype, 'className', classNameDesc); } catch (_) {}
+    }
+    if (leafletTimer) {
+      clearInterval(leafletTimer);
+      leafletTimer = null;
+    }
+  }
+  function hookedClassListAdd() {
+    for (let i = 0; i < arguments.length; i++) {
+      if (arguments[i] === 'leaflet-container' && window.L) {
+        hookLeaflet(window.L);
+        break;
+      }
+    }
+    return origClassListAdd.apply(this, arguments);
+  }
+  DOMTokenList.prototype.add = hookedClassListAdd;
+
+  if (classNameDesc && classNameDesc.set) {
+    try {
+      Object.defineProperty(Element.prototype, 'className', {
+        configurable: true,
+        enumerable: classNameDesc.enumerable,
+        get: classNameDesc.get,
+        set(val) {
+          if (typeof val === 'string' && val.indexOf('leaflet-container') !== -1 && window.L) {
+            hookLeaflet(window.L);
+          }
+          return classNameDesc.set.call(this, val);
+        }
+      });
+    } catch (_) {}
+  }
+
+  leafletTimer = setInterval(function() {
+    if (window.L && (window.L.Map || window.L.map)) {
+      hookLeaflet(window.L);
+      if (window.__glmLeafletMap) {
+        restoreAll();
+      }
+    }
+  }, 5);
+  setTimeout(function() {
+    if (leafletTimer) {
+      clearInterval(leafletTimer);
+      leafletTimer = null;
+    }
+  }, 10000);
   function watchLeaflet(obj) {
     if (!obj || typeof obj !== 'object') return;
     if (obj.Map) { hookLeaflet(obj); return; }
@@ -52,6 +176,7 @@ const EARLY_HOOK_SCRIPT = `
       construct(t, a, nt) {
         const inst = Reflect.construct(t, a, nt);
         window.__glmMapboxMap = inst;
+        restoreBind();
         return inst;
       }
     });
@@ -229,7 +354,20 @@ const PAGE_BRIDGE_SCRIPT = `
   }
 
   function hookLeaflet(L) {
-    if (!L || !L.Map || L.Map.prototype.__glmHooked) return;
+    if (!L) return;
+    if (typeof L.map === 'function' && !L.map.__glmHooked) {
+      const origFactory = L.map;
+      L.map = function(...args) {
+        const m = origFactory.apply(this, args);
+        if (m && typeof m.getCenter === 'function') {
+          window.__glmLeafletMap = m;
+          restoreAll();
+        }
+        return m;
+      };
+      L.map.__glmHooked = true;
+    }
+    if (!L.Map || L.Map.prototype.__glmHooked) return;
     const origInit = L.Map.prototype.initialize;
     L.Map.prototype.initialize = function(...args) {
       const res = origInit.apply(this, args);
@@ -264,6 +402,20 @@ const PAGE_BRIDGE_SCRIPT = `
       mapboxMap = window.__glmMapboxMap;
       return { engine: 'mapbox', map: mapboxMap };
     }
+
+    // Bindings lexicais globais (const/class no topo, ex: MapBase.map no JeanRopke GTA3Map)
+    try {
+      if (typeof MapBase !== 'undefined' && MapBase && MapBase.map && isLeafletMap(MapBase.map)) {
+        leafletMap = MapBase.map;
+        return { engine: 'leaflet', map: leafletMap };
+      }
+    } catch (_) {}
+    try {
+      if (typeof map !== 'undefined' && map) {
+        if (isLeafletMap(map)) { leafletMap = map; return { engine: 'leaflet', map: leafletMap }; }
+        if (isMapboxMap(map)) { mapboxMap = map; return { engine: 'mapbox', map: mapboxMap }; }
+      }
+    } catch (_) {}
 
     const priorityRoots = [window.map, window.MapBase, window.MG, window.app, window.mapInstance, window._map];
     for (const root of priorityRoots) {
@@ -304,8 +456,16 @@ const PAGE_BRIDGE_SCRIPT = `
     const lCount = document.querySelectorAll('.leaflet-container').length;
     const mCount = document.querySelectorAll('.mapboxgl-map, .maplibregl-map').length;
     const iframes = document.querySelectorAll('iframe').length;
-    return 'L=' + (!!window.L) + ', mb=' + (!!(window.mapboxgl || window.maplibregl)) +
-      ', leafletDOM=' + lCount + ', mapboxDOM=' + mCount + ', iframes=' + iframes;
+    let shadows = 0;
+    try {
+      document.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) shadows++; });
+    } catch (_) {}
+    return 'url=' + location.href +
+      ', title=' + JSON.stringify(document.title) +
+      ', state=' + document.readyState +
+      ', earlyHook=' + (!!window.__glmEarlyHook) +
+      ', L=' + (!!window.L) + ', mb=' + (!!(window.mapboxgl || window.maplibregl)) +
+      ', leafletDOM=' + lCount + ', mapboxDOM=' + mCount + ', iframes=' + iframes + ', shadows=' + shadows;
   }
 
   function buildLeafletIcon(L, angle) {
@@ -617,6 +777,7 @@ export class MapViewManager {
   private drawerWidth = 0;
   private hasLastPosition = false;
   private cspPatched = false;
+  private debuggerAttached = false;
 
   constructor(private readonly mainWindow: BrowserWindow) {
     this.mainWindow.on('resize', () => this.updateBounds());
@@ -756,15 +917,46 @@ export class MapViewManager {
     return lastFallback;
   }
 
+  private async ensureEarlyDebuggerHook(view: WebContentsView): Promise<void> {
+    if (this.debuggerAttached && view.webContents.debugger.isAttached()) {
+      return;
+    }
+    try {
+      if (!view.webContents.debugger.isAttached()) {
+        view.webContents.debugger.attach('1.3');
+      }
+      this.debuggerAttached = true;
+      view.webContents.debugger.removeAllListeners('detach');
+      view.webContents.debugger.on('detach', () => {
+        this.debuggerAttached = false;
+      });
+      await view.webContents.debugger.sendCommand('Page.enable');
+      await view.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+        source: EARLY_HOOK_SCRIPT
+      });
+    } catch (err) {
+      this.debuggerAttached = false;
+      console.error('[MapView] Debugger hook error:', err);
+    }
+  }
+
   async loadUrl(url: string): Promise<boolean> {
     const trimmed = url.trim();
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
       return false;
     }
     const view = this.ensureView();
+    await this.ensureEarlyDebuggerHook(view);
     view.setVisible(true);
     this.updateBounds();
-    await view.webContents.loadURL(trimmed);
+    try {
+      await view.webContents.loadURL(trimmed);
+    } catch (err) {
+      const e = err as { code?: string; errno?: number };
+      if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
+        throw err;
+      }
+    }
     return true;
   }
 
@@ -795,11 +987,13 @@ export class MapViewManager {
         lastError = err instanceof Error ? err.message : String(err);
       }
     }
-    return lastFallback ?? {
+    const fallback: MapEngineInfo = lastFallback ?? {
       detected: false,
       engine: 'none',
       diagnostic: `frames=${frames.length}${lastError ? `, err=${lastError}` : ''}`
     };
+    console.warn('[MapView] Engine não detectada:', fallback.diagnostic);
+    return fallback;
   }
 
   async showToast(message: string): Promise<boolean> {
@@ -959,6 +1153,14 @@ export class MapViewManager {
     }
     this.toastView = null;
     if (this.mapView && !this.mainWindow.isDestroyed()) {
+      if (this.debuggerAttached) {
+        try {
+          this.mapView.webContents.debugger.detach();
+        } catch {
+          // Ignora se já desconectado
+        }
+        this.debuggerAttached = false;
+      }
       this.mainWindow.contentView.removeChildView(this.mapView);
     }
     this.mapView = null;
