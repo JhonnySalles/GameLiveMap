@@ -237,9 +237,9 @@ export class MapHubComponent {
       this.notify('Informe a URL de um mapa antes de carregar.');
       return;
     }
-    await this.platformService.openMapUrl(url);
     this.mapLoaded.set(true);
-    this.notify(`Mapa carregado: ${url}`);
+    this.notify(`Carregando mapa: ${url}`);
+    await this.platformService.openMapUrl(url);
   }
 
   async centerOnPlayer(): Promise<void> {
@@ -458,6 +458,14 @@ export class MapHubComponent {
       });
     }
     this.notify(`Ícone selecionado: ${icon.label}`);
+  }
+
+  async openMapDevTools(): Promise<void> {
+    if (!this.mapLoaded() || !window.gameLiveMapDesktop?.openMapDevTools) {
+      this.notify('Carregue um mapa primeiro para abrir o DevTools do frame.');
+      return;
+    }
+    await window.gameLiveMapDesktop.openMapDevTools();
   }
 
   async refreshMapEngine(): Promise<void> {

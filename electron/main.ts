@@ -123,6 +123,7 @@ ipcMain.handle('map:set-visible', (_event, visible: boolean) => {
   mapViewManager?.setVisible(visible);
 });
 ipcMain.handle('map:get-engine-info', () => mapViewManager?.getEngineInfo() ?? { detected: false, engine: 'none' });
+ipcMain.handle('map:open-devtools', () => mapViewManager?.openMapDevTools() ?? false);
 ipcMain.handle('map:show-toast', (_event, message: string) => {
   return mapViewManager?.showToast(message) ?? false;
 });

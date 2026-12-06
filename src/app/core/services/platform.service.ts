@@ -40,6 +40,7 @@ export interface DesktopBridge {
   loadMapView: (url: string) => Promise<boolean>;
   setMapVisible: (visible: boolean) => Promise<void>;
   getMapEngineInfo: () => Promise<MapEngineInfo>;
+  openMapDevTools: () => Promise<boolean>;
   showMapToast: (message: string) => Promise<boolean>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
   centerMapOnPlayer: () => Promise<boolean>;

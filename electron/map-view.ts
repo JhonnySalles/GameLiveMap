@@ -49,6 +49,33 @@ const EARLY_HOOK_SCRIPT = `
   }
   Function.prototype.bind = hookedBind;
 
+  // Captura MapLibre/Mapbox em bundles ES/Rolldown que usam arrow functions (sem .bind)
+  try {
+    Object.defineProperty(Object.prototype, '_canvasContainer', {
+      configurable: true,
+      enumerable: false,
+      get() { return undefined; },
+      set(val) {
+        Object.defineProperty(this, '_canvasContainer', {
+          value: val,
+          writable: true,
+          enumerable: true,
+          configurable: true
+        });
+        if (
+          val &&
+          val.classList &&
+          (val.classList.contains('maplibregl-canvas-container') ||
+            val.classList.contains('mapboxgl-canvas-container'))
+        ) {
+          window.__glmMapboxMap = this;
+          try { delete Object.prototype._canvasContainer; } catch (_) {}
+          restoreAll();
+        }
+      }
+    });
+  } catch (_) {}
+
   function hookLeaflet(L) {
     if (!L) return;
     if (typeof L.map === 'function' && !L.map.__glmFactoryHooked) {
@@ -106,6 +133,7 @@ const EARLY_HOOK_SCRIPT = `
       clearInterval(leafletTimer);
       leafletTimer = null;
     }
+    try { delete Object.prototype._canvasContainer; } catch (_) {}
   }
   function hookedClassListAdd() {
     for (let i = 0; i < arguments.length; i++) {
@@ -147,6 +175,7 @@ const EARLY_HOOK_SCRIPT = `
       clearInterval(leafletTimer);
       leafletTimer = null;
     }
+    try { delete Object.prototype._canvasContainer; } catch (_) {}
   }, 10000);
   function watchLeaflet(obj) {
     if (!obj || typeof obj !== 'object') return;
@@ -248,7 +277,6 @@ const PAGE_BRIDGE_SCRIPT = `
       typeof o.getCenter === 'function' &&
       typeof o.project === 'function' &&
       typeof o.unproject === 'function' &&
-      typeof o.getCanvasContainer === 'function' &&
       typeof o.on === 'function'
     );
   }
@@ -306,7 +334,7 @@ const PAGE_BRIDGE_SCRIPT = `
   }
 
   function findInDomAndReact() {
-    const selectors = ['.leaflet-container', '.mapboxgl-map', '.maplibregl-map', '#map'];
+    const selectors = ['.leaflet-container', '.mapboxgl-map', '.maplibregl-map', '#map', '#app', 'body > div'];
     for (const sel of selectors) {
       const els = document.querySelectorAll(sel);
       for (const el of els) {
@@ -315,10 +343,19 @@ const PAGE_BRIDGE_SCRIPT = `
           try {
             const propVal = el[key];
             if (propVal && typeof propVal === 'object') {
-              const directMatch = deepFindMap(propVal, 2);
+              const directMatch = deepFindMap(propVal, 3);
               if (directMatch) return directMatch;
             }
           } catch (_) {}
+        }
+
+        // Vue 2 / Vue 3
+        const vueRoots = [el.__vue__, el.__vue_app__, el.__vueParentComponent];
+        for (const vr of vueRoots) {
+          if (vr && typeof vr === 'object') {
+            const fromVue = deepFindMap(vr, 4);
+            if (fromVue) return fromVue;
+          }
         }
 
         const fiberKey = Object.keys(el).find(
@@ -454,18 +491,24 @@ const PAGE_BRIDGE_SCRIPT = `
 
   function buildDiagnostic() {
     const lCount = document.querySelectorAll('.leaflet-container').length;
+    const mEl = document.querySelector('.mapboxgl-map, .maplibregl-map');
     const mCount = document.querySelectorAll('.mapboxgl-map, .maplibregl-map').length;
+    const cCount = document.querySelectorAll('canvas').length;
     const iframes = document.querySelectorAll('iframe').length;
-    let shadows = 0;
-    try {
-      document.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) shadows++; });
-    } catch (_) {}
+    let hasMapBase = false;
+    try { hasMapBase = typeof MapBase !== 'undefined'; } catch (_) {}
+    let mKeys = '';
+    if (mEl) {
+      try {
+        mKeys = Object.getOwnPropertyNames(mEl).filter((k) => !k.startsWith('on')).slice(0, 8).join('|');
+      } catch (_) {}
+    }
     return 'url=' + location.href +
       ', title=' + JSON.stringify(document.title) +
       ', state=' + document.readyState +
       ', earlyHook=' + (!!window.__glmEarlyHook) +
-      ', L=' + (!!window.L) + ', mb=' + (!!(window.mapboxgl || window.maplibregl)) +
-      ', leafletDOM=' + lCount + ', mapboxDOM=' + mCount + ', iframes=' + iframes + ', shadows=' + shadows;
+      ', L=' + (!!window.L) + ', MapBase=' + hasMapBase + ', mb=' + (!!(window.mapboxgl || window.maplibregl)) +
+      ', leafletDOM=' + lCount + ', mapboxDOM=' + mCount + (mKeys ? '[' + mKeys + ']' : '') + ', canvas=' + cCount + ', iframes=' + iframes;
   }
 
   function buildLeafletIcon(L, angle) {
@@ -818,10 +861,15 @@ export class MapViewManager {
         sandbox: false
       }
     });
+    this.mapView.setBackgroundColor('#0b0f17');
 
     this.mapView.webContents.setWindowOpenHandler(({ url }) => {
       void this.loadUrl(url);
       return { action: 'deny' };
+    });
+
+    this.mapView.webContents.on('did-start-loading', () => {
+      this.updateBounds();
     });
 
     this.mapView.webContents.on('dom-ready', () => {
@@ -833,6 +881,7 @@ export class MapViewManager {
     });
 
     this.mapView.webContents.on('did-finish-load', () => {
+      this.updateBounds();
       void this.notifyEngineAfterLoad();
     });
 
@@ -927,13 +976,73 @@ export class MapViewManager {
       }
       this.debuggerAttached = true;
       view.webContents.debugger.removeAllListeners('detach');
+      view.webContents.debugger.removeAllListeners('message');
+
       view.webContents.debugger.on('detach', () => {
         this.debuggerAttached = false;
       });
-      await view.webContents.debugger.sendCommand('Page.enable');
-      await view.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
-        source: EARLY_HOOK_SCRIPT
+
+      view.webContents.debugger.on('message', async (_evt, method, params) => {
+        if (method !== 'Fetch.requestPaused' || !view.webContents.debugger.isAttached()) {
+          return;
+        }
+        const { requestId, request, responseStatusCode, responseHeaders } = params as {
+          requestId: string;
+          request?: { url?: string };
+          responseStatusCode?: number;
+          responseHeaders?: Array<{ name: string; value: string }>;
+        };
+        try {
+          if (responseStatusCode === 200) {
+            const bodyRes = (await view.webContents.debugger.sendCommand('Fetch.getResponseBody', {
+              requestId
+            })) as { body: string; base64Encoded: boolean };
+            let code = bodyRes.base64Encoded
+              ? Buffer.from(bodyRes.body, 'base64').toString('utf8')
+              : bodyRes.body;
+            let hits = 0;
+            code = code.replace(
+              /\b(addControl|getCanvasContainer|getCenter|flyTo|jumpTo|resize)\s*\(([^)]*)\)\s*\{/g,
+              (_match, fn: string, args: string) => {
+                hits++;
+                return `${fn}(${args}){if(this&&typeof this.getCanvasContainer==="function"&&typeof this.project==="function")window.__glmMapboxMap=this;`;
+              }
+            );
+            console.log(
+              `[MapView] Fetch intercepted: url=${request?.url ?? 'unknown'} status=${responseStatusCode} hits=${hits} len=${code.length}`
+            );
+            await view.webContents.debugger.sendCommand('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: responseStatusCode,
+              responseHeaders,
+              body: Buffer.from(code, 'utf8').toString('base64')
+            });
+            return;
+          }
+          console.log(
+            `[MapView] Fetch skipped: url=${request?.url ?? 'unknown'} status=${responseStatusCode}`
+          );
+        } catch (err) {
+          console.warn('[MapView] Fetch intercept error:', err);
+        }
+        await view.webContents.debugger
+          .sendCommand('Fetch.continueRequest', { requestId })
+          .catch(() => undefined);
       });
+
+      const setup = Promise.all([
+        view.webContents.debugger.sendCommand('Page.enable'),
+        view.webContents.debugger.sendCommand('Network.enable'),
+        view.webContents.debugger.sendCommand('Network.setCacheDisabled', { cacheDisabled: true }),
+        view.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+          source: EARLY_HOOK_SCRIPT
+        }),
+        view.webContents.debugger.sendCommand('Fetch.enable', {
+          patterns: [{ urlPattern: '*maplibre*', requestStage: 'Response' }]
+        })
+      ]);
+
+      await Promise.race([setup, new Promise((r) => setTimeout(r, 2500))]);
     } catch (err) {
       this.debuggerAttached = false;
       console.error('[MapView] Debugger hook error:', err);
@@ -949,14 +1058,14 @@ export class MapViewManager {
     await this.ensureEarlyDebuggerHook(view);
     view.setVisible(true);
     this.updateBounds();
-    try {
-      await view.webContents.loadURL(trimmed);
-    } catch (err) {
+    console.log('[MapView] loadURL:', trimmed);
+    // Inicia o carregamento imediatamente sem bloquear o 1º clique esperando todos os iframes/anúncios
+    void view.webContents.loadURL(trimmed).catch((err) => {
       const e = err as { code?: string; errno?: number };
       if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
-        throw err;
+        console.error('[MapView] loadURL error:', err);
       }
-    }
+    });
     return true;
   }
 
@@ -970,27 +1079,41 @@ export class MapViewManager {
     if (!this.mapView || this.mainWindow.isDestroyed()) {
       return { detected: false, engine: 'none', diagnostic: 'mapView não carregada' };
     }
-    const frames = this.mapView.webContents.mainFrame.framesInSubtree;
-    let lastFallback: MapEngineInfo | null = null;
+    const mainFrame = this.mapView.webContents.mainFrame;
+    const frames = mainFrame.framesInSubtree;
+    let mainFallback: MapEngineInfo | null = null;
     let lastError = '';
+
     for (const frame of frames) {
+      const frameUrl = frame.url || '';
+      if (frame !== mainFrame && (frameUrl.includes('recaptcha') || frameUrl === 'about:blank')) {
+        continue;
+      }
       try {
         await this.ensurePageBridgeOnFrame(frame);
         const info = (await frame.executeJavaScript('window.__glmApi.getEngineInfo()', true)) as MapEngineInfo;
         if (info?.detected) {
           return info;
         }
-        if (info) {
-          lastFallback = info;
+        if (frame === mainFrame && info) {
+          mainFallback = info;
+        } else if (!mainFallback && info) {
+          mainFallback = info;
         }
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
+        const msg = err instanceof Error ? err.message : String(err);
+        if (frame === mainFrame) {
+          lastError = `mainFrame err: ${msg}`;
+        } else if (!lastError) {
+          lastError = msg;
+        }
       }
     }
-    const fallback: MapEngineInfo = lastFallback ?? {
+
+    const fallback: MapEngineInfo = mainFallback ?? {
       detected: false,
       engine: 'none',
-      diagnostic: `frames=${frames.length}${lastError ? `, err=${lastError}` : ''}`
+      diagnostic: `mainUrl=${mainFrame.url}, frames=${frames.length}${lastError ? `, ${lastError}` : ''}`
     };
     console.warn('[MapView] Engine não detectada:', fallback.diagnostic);
     return fallback;
@@ -1041,9 +1164,16 @@ export class MapViewManager {
       button { background: transparent; border: 0; color: #93a3bd; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; }
     </style></head><body><div class="toast"><span>${escaped}</span><button onclick="location.hash='close'">×</button></div></body></html>`;
 
-    await this.toastView.webContents.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
-    );
+    try {
+      await this.toastView.webContents.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
+      );
+    } catch (err) {
+      const e = err as { code?: string; errno?: number };
+      if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
+        throw err;
+      }
+    }
 
     this.toastTimer = setTimeout(() => {
       this.hideToast();
@@ -1136,6 +1266,29 @@ export class MapViewManager {
     }
     const res = await this.runOnPage<boolean>('window.__glmApi.centerPlayer()');
     return res === true;
+  }
+
+  async openMapDevTools(): Promise<boolean> {
+    if (!this.mapView || this.mainWindow.isDestroyed()) {
+      return false;
+    }
+    this.mapView.webContents.openDevTools({ mode: 'detach' });
+    try {
+      const summary = await this.mapView.webContents.executeJavaScript(
+        `(() => {
+          const scripts = Array.from(document.scripts).map(s => s.src || '[inline]').slice(0, 15);
+          const mbEl = document.querySelector('.mapboxgl-map, .maplibregl-map, #map');
+          const mbHtml = mbEl ? mbEl.outerHTML.slice(0, 400) : 'none';
+          const mbKeys = mbEl ? Object.getOwnPropertyNames(mbEl) : [];
+          return { url: location.href, scripts, mbKeys, mbHtml };
+        })()`,
+        true
+      );
+      console.log('[MapView] DOM Summary:', JSON.stringify(summary, null, 2));
+    } catch {
+      // Ignora se ainda carregando
+    }
+    return true;
   }
 
   openExternally(url: string): Promise<void> {

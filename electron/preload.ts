@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   loadMapView: (url: string) => ipcRenderer.invoke('map:load-view', url),
   setMapVisible: (visible: boolean) => ipcRenderer.invoke('map:set-visible', visible),
   getMapEngineInfo: () => ipcRenderer.invoke('map:get-engine-info'),
+  openMapDevTools: () => ipcRenderer.invoke('map:open-devtools'),
   showMapToast: (message: string) => ipcRenderer.invoke('map:show-toast', message),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
