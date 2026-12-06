@@ -124,9 +124,15 @@ ipcMain.handle('map:set-visible', (_event, visible: boolean) => {
 });
 ipcMain.handle('map:get-engine-info', () => mapViewManager?.getEngineInfo() ?? { detected: false, engine: 'none' });
 ipcMain.handle('map:open-devtools', () => mapViewManager?.openMapDevTools() ?? false);
-ipcMain.handle('map:show-toast', (_event, message: string) => {
-  return mapViewManager?.showToast(message) ?? false;
+ipcMain.handle('map:show-toast', (_event, message: string, borderColor?: string) => {
+  return mapViewManager?.showToast(message, borderColor) ?? false;
 });
+ipcMain.handle(
+  'map:find-nearby-markers',
+  (_event, payload: { mapX: number; mapY: number; radiusPx: number; onlyActive: boolean }) => {
+    return mapViewManager?.findNearbyMarkers(payload) ?? [];
+  }
+);
 ipcMain.handle('map:set-drawer-width', (_event, widthPx: number) => {
   mapViewManager?.setDrawerWidth(widthPx);
 });

@@ -20,6 +20,13 @@ export interface OpenWindowProcess {
   detectedEmulator?: 'pcsx2' | 'retroarch';
 }
 
+export interface NearbyMapMarker {
+  id: string;
+  label: string;
+  distancePx: number;
+  color: string | null;
+}
+
 export interface MapEngineInfo {
   detected: boolean;
   engine: 'leaflet' | 'mapbox' | 'none';
@@ -41,7 +48,13 @@ export interface DesktopBridge {
   setMapVisible: (visible: boolean) => Promise<void>;
   getMapEngineInfo: () => Promise<MapEngineInfo>;
   openMapDevTools: () => Promise<boolean>;
-  showMapToast: (message: string) => Promise<boolean>;
+  showMapToast: (message: string, borderColor?: string) => Promise<boolean>;
+  findNearbyMarkers: (payload: {
+    mapX: number;
+    mapY: number;
+    radiusPx: number;
+    onlyActive: boolean;
+  }) => Promise<NearbyMapMarker[]>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
   centerMapOnPlayer: () => Promise<boolean>;
   updateMapMarker: (payload: {

@@ -23,6 +23,9 @@ import {
 import { HelpModalComponent } from '../help-modal/help-modal.component';
 
 const DRAWER_WIDTH_PX = 410;
+const PROXIMITY_CHECK_INTERVAL_MS = 700;
+const MARKER_ALERT_COOLDOWN_MS = 15000;
+const FALLBACK_ALERT_COLOR = '#facc15';
 
 @Component({
   selector: 'app-map-hub',
@@ -37,6 +40,7 @@ export class MapHubComponent {
   readonly bridge = inject(EmulatorBridgeService);
 
   readonly drawerOpen = signal<boolean>(false);
+  readonly historyTabOpen = signal<boolean>(false);
   readonly helpOpen = signal<boolean>(false);
   readonly openWindowsVisible = signal<boolean>(false);
   readonly openWindowsLoading = signal<boolean>(false);
@@ -54,7 +58,13 @@ export class MapHubComponent {
   readonly testCoordX = signal<string>('0');
   readonly testCoordY = signal<string>('0');
   readonly feedbackMessage = signal<string>('');
+  readonly feedbackBorderColor = signal<string>('');
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private historyDragStartX: number | null = null;
+  private historyDragHandled = false;
+  private lastProximityCheckMs = 0;
+  private proximityCheckPending = false;
+  private readonly alertCooldowns = new Map<string, number>();
 
   // Campos auxiliares do Scanner de Memória (item 1.5)
   readonly scanExactValue = signal<string>('0');
@@ -109,6 +119,9 @@ export class MapHubComponent {
           anchorBottom: icon.anchorBottom
         });
       }
+      if (pos && this.isDesktop && this.mapLoaded() && this.activeProfile().alerts?.enableProximityAlerts) {
+        void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY);
+      }
     });
 
     // Escuta o evento de arraste do marcador no mapa (item 2.4 -> atualiza 1.6)
@@ -150,9 +163,54 @@ export class MapHubComponent {
   toggleDrawer(): void {
     const next = !this.drawerOpen();
     this.drawerOpen.set(next);
-    if (window.gameLiveMapDesktop?.setDrawerWidth) {
-      void window.gameLiveMapDesktop.setDrawerWidth(next ? DRAWER_WIDTH_PX : 0);
+    if (!next) {
+      this.historyTabOpen.set(false);
     }
+    this.syncDrawerWidth();
+  }
+
+  setHistoryTabOpen(open: boolean): void {
+    this.historyTabOpen.set(open);
+    this.syncDrawerWidth();
+  }
+
+  onHistoryTabPointerDown(event: PointerEvent): void {
+    this.historyDragStartX = event.clientX;
+    this.historyDragHandled = false;
+  }
+
+  onHistoryTabPointerMove(event: PointerEvent): void {
+    if (this.historyDragStartX === null || this.historyDragHandled) {
+      return;
+    }
+    const deltaX = event.clientX - this.historyDragStartX;
+    if (deltaX <= -22) {
+      this.historyDragHandled = true;
+      this.setHistoryTabOpen(true);
+    } else if (deltaX >= 22) {
+      this.historyDragHandled = true;
+      this.setHistoryTabOpen(false);
+    }
+  }
+
+  onHistoryTabPointerUp(_event: PointerEvent): void {
+    this.historyDragStartX = null;
+  }
+
+  onHistoryTabClick(): void {
+    if (this.historyDragHandled) {
+      this.historyDragHandled = false;
+      return;
+    }
+    this.setHistoryTabOpen(!this.historyTabOpen());
+  }
+
+  private syncDrawerWidth(): void {
+    if (!window.gameLiveMapDesktop?.setDrawerWidth) {
+      return;
+    }
+    const width = this.drawerOpen() ? DRAWER_WIDTH_PX : 0;
+    void window.gameLiveMapDesktop.setDrawerWidth(width);
   }
 
   openHelp(): void {
@@ -238,8 +296,18 @@ export class MapHubComponent {
       return;
     }
     this.mapLoaded.set(true);
+    if (window.gameLiveMapDesktop?.setMapVisible) {
+      void window.gameLiveMapDesktop.setMapVisible(true);
+    }
     this.notify(`Carregando mapa: ${url}`);
     await this.platformService.openMapUrl(url);
+  }
+
+  returnToHome(): void {
+    this.mapLoaded.set(false);
+    if (window.gameLiveMapDesktop?.setMapVisible) {
+      void window.gameLiveMapDesktop.setMapVisible(false);
+    }
   }
 
   async centerOnPlayer(): Promise<void> {
@@ -542,35 +610,74 @@ export class MapHubComponent {
     }
   }
 
+  private async checkNearbyMarkerAlerts(mapX: number, mapY: number): Promise<void> {
+    if (this.proximityCheckPending || !window.gameLiveMapDesktop?.findNearbyMarkers) {
+      return;
+    }
+    const now = Date.now();
+    if (now - this.lastProximityCheckMs < PROXIMITY_CHECK_INTERVAL_MS) {
+      return;
+    }
+    this.lastProximityCheckMs = now;
+    this.proximityCheckPending = true;
+    try {
+      const alerts = this.activeProfile().alerts;
+      const nearby = await window.gameLiveMapDesktop.findNearbyMarkers({
+        mapX,
+        mapY,
+        radiusPx: alerts?.radiusPx ?? 50,
+        onlyActive: alerts?.onlyActiveMarkers ?? true
+      });
+      if (!nearby.length) {
+        return;
+      }
+      const ts = Date.now();
+      for (const marker of nearby) {
+        const lastAlerted = this.alertCooldowns.get(marker.id) ?? 0;
+        if (ts - lastAlerted >= MARKER_ALERT_COOLDOWN_MS) {
+          this.alertCooldowns.set(marker.id, ts);
+          const borderColor = marker.color || FALLBACK_ALERT_COLOR;
+          this.notify(`Evento próximo: ${marker.label} (${marker.distancePx}px)`, borderColor);
+          break;
+        }
+      }
+    } finally {
+      this.proximityCheckPending = false;
+    }
+  }
+
   dismissToast(): void {
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
     this.feedbackMessage.set('');
+    this.feedbackBorderColor.set('');
   }
 
-  private notify(msg: string): void {
+  private notify(msg: string, borderColor?: string): void {
     if (this.isDesktop && window.gameLiveMapDesktop?.showMapToast) {
-      void window.gameLiveMapDesktop.showMapToast(msg).then((shown) => {
+      void window.gameLiveMapDesktop.showMapToast(msg, borderColor).then((shown) => {
         if (!shown) {
-          this.showAngularToast(msg);
+          this.showAngularToast(msg, borderColor);
         } else {
           this.dismissToast();
         }
       });
       return;
     }
-    this.showAngularToast(msg);
+    this.showAngularToast(msg, borderColor);
   }
 
-  private showAngularToast(msg: string): void {
+  private showAngularToast(msg: string, borderColor?: string): void {
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
     }
+    this.feedbackBorderColor.set(borderColor ?? '');
     this.feedbackMessage.set(msg);
     this.toastTimer = setTimeout(() => {
       this.feedbackMessage.set('');
+      this.feedbackBorderColor.set('');
       this.toastTimer = null;
     }, 3600);
   }

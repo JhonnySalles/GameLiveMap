@@ -7,7 +7,9 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   setMapVisible: (visible: boolean) => ipcRenderer.invoke('map:set-visible', visible),
   getMapEngineInfo: () => ipcRenderer.invoke('map:get-engine-info'),
   openMapDevTools: () => ipcRenderer.invoke('map:open-devtools'),
-  showMapToast: (message: string) => ipcRenderer.invoke('map:show-toast', message),
+  showMapToast: (message: string, borderColor?: string) => ipcRenderer.invoke('map:show-toast', message, borderColor),
+  findNearbyMarkers: (payload: { mapX: number; mapY: number; radiusPx: number; onlyActive: boolean }) =>
+    ipcRenderer.invoke('map:find-nearby-markers', payload),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
   updateMapMarker: (payload: {

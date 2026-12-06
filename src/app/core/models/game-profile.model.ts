@@ -21,6 +21,20 @@ export const PLAYER_ICONS: PlayerIconOption[] = [
   { id: 'star-violet', label: 'Estrela', fileName: 'star-violet.png' }
 ];
 
+export interface AlertConfig {
+  enableProximityAlerts: boolean;
+  onlyActiveMarkers: boolean;
+  radiusPx: number;
+}
+
+export function createDefaultAlertConfig(): AlertConfig {
+  return {
+    enableProximityAlerts: false,
+    onlyActiveMarkers: true,
+    radiusPx: 50
+  };
+}
+
 export interface GameProfile {
   id: string;
   title: string;
@@ -34,6 +48,7 @@ export interface GameProfile {
   playerIconId: string;
   memoryConfig: MemoryConfig;
   calibration: CalibrationConfig;
+  alerts: AlertConfig;
   updatedAt: number;
 }
 
@@ -49,52 +64,37 @@ export interface QuickMapPreset {
 export const QUICK_MAP_PRESETS: QuickMapPreset[] = [
   {
     id: 'jeanropke-home',
-    label: 'JeanRopke (Início)',
-    title: 'JeanRopke — Página Inicial',
+    label: 'JeanRopke',
+    title: 'JeanRopke — Mapa Interativo',
     provider: 'JeanRopke',
     url: 'https://jeanropke.github.io/',
     defaultGameId: ''
   },
   {
-    id: 'jeanropke-gta3',
-    label: 'JeanRopke (GTA III)',
-    title: 'GTA III — Liberty City (JeanRopke)',
-    provider: 'JeanRopke',
-    url: 'https://jeanropke.github.io/GTAIIIMap/',
-    defaultGameId: 'SLUS-20062'
-  },
-  {
     id: 'mapgenie-home',
-    label: 'MapGenie (Início)',
-    title: 'MapGenie — Página Inicial',
+    label: 'MapGenie',
+    title: 'MapGenie — Mapa Interativo',
     provider: 'MapGenie',
     url: 'https://mapgenie.io/',
     defaultGameId: ''
-  },
-  {
-    id: 'mapgenie-gta3',
-    label: 'MapGenie (GTA III)',
-    title: 'GTA III — Liberty City (MapGenie)',
-    provider: 'MapGenie',
-    url: 'https://mapgenie.io/grand-theft-auto-3/maps/liberty-city',
-    defaultGameId: 'SLUS-20062'
   }
 ];
 
 export function createInitialProfile(): GameProfile {
   return {
     id: `profile-${Date.now()}`,
-    title: 'GTA III — Liberty City (JeanRopke)',
-    mapUrl: 'https://jeanropke.github.io/GTAIIIMap/',
+    title: 'JeanRopke — Mapa Interativo',
+    mapUrl: 'https://jeanropke.github.io/',
     provider: 'JeanRopke',
     emulator: 'pcsx2',
     host: '127.0.0.1',
     port: 28011,
     executablePath: '',
-    gameId: 'SLUS-20062',
+    gameId: '',
     playerIconId: 'arrow-cyan',
     memoryConfig: createDefaultMemoryConfig(),
     calibration: createDefaultCalibrationConfig(),
+    alerts: createDefaultAlertConfig(),
     updatedAt: Date.now()
   };
 }

@@ -23,6 +23,12 @@
         <span class="status-pill idle">Emulador desconectado</span>
       }
 
+      @if (isDesktop && mapLoaded()) {
+        <button type="button" class="btn-secondary" (click)="returnToHome()">
+          Início
+        </button>
+      }
+
       <button type="button" class="btn-secondary" (click)="centerOnPlayer()">
         Localizar Jogador
       </button>
@@ -65,25 +71,132 @@
   <!-- Área central do Mapa (no Electron a WebContentsView preenche esta área) -->
   <main class="map-viewport" [class.drawer-open]="drawerOpen()">
     @if (!isDesktop || !mapLoaded()) {
-      <div class="map-placeholder">
-        <div class="placeholder-card">
-          <h2>{{ activeProfile().title }}</h2>
-          <p class="muted">{{ activeProfile().mapUrl }}</p>
-          <div class="placeholder-actions">
+      <div class="home-screen">
+        <!-- Topo com label de título e ações rápidas -->
+        <header class="home-header">
+          <div class="home-header-text">
+            <span class="home-title-badge">Painel Inicial</span>
+            <h1>GameLiveMap — Central de Mapas em Tempo Real</h1>
+            <p class="muted truncate">
+              Perfil ativo: <strong>{{ activeProfile().title }}</strong> • {{ activeProfile().mapUrl }}
+            </p>
+          </div>
+          <div class="home-actions">
+            @for (preset of presets; track preset.id) {
+              <button type="button" class="btn-chip" (click)="applyPreset(preset)">
+                {{ preset.label }}
+              </button>
+            }
             <button type="button" class="btn-primary" (click)="loadMap()">
-              {{ isDesktop ? 'Carregar Mapa Aqui' : 'Abrir Mapa no Navegador' }}
+              {{ isDesktop ? 'Carregar Mapa Atual' : 'Abrir Mapa no Navegador' }}
             </button>
             <button type="button" class="btn-secondary" (click)="toggleDrawer()">
               {{ drawerOpen() ? 'Ocultar Painel' : 'Abrir Configurações' }}
             </button>
           </div>
-          <p class="hint">
-            @if (isDesktop) {
-              No Windows (.exe), o mapa abre embutido nesta área com o pino do jogador arrastável.
-            } @else {
-              Conecte-se ao GameLiveMap do PC via WebSocket LAN ou use o userscript no navegador.
-            }
-          </p>
+        </header>
+
+        <!-- Conteúdo principal: Help descritivo à esquerda e Histórico à direita -->
+        <div class="home-grid">
+          <section class="home-panel home-help-panel">
+            <div class="home-panel-head">
+              <h2>Funcionalidades do Programa</h2>
+              <button type="button" class="btn-chip" (click)="openHelp()">
+                Guia Passo a Passo
+              </button>
+            </div>
+            <p class="hint">
+              @if (isDesktop) {
+                Acompanhe sua posição ao vivo diretamente sobre mapas interativos no Windows (.exe) sem alterar arquivos do jogo.
+              } @else {
+                Conecte-se ao GameLiveMap do PC via WebSocket LAN ou use o userscript no navegador.
+              }
+            </p>
+
+            <div class="feature-list">
+              <article class="feature-item">
+                <h3>Mapas Interativos Embutidos</h3>
+                <p>
+                  Abra mapas do <strong>JeanRopke</strong> ou <strong>MapGenie</strong> com detecção automática da API
+                  (Leaflet / MapLibre) e marcador PNG personalizável.
+                </p>
+              </article>
+
+              <article class="feature-item">
+                <h3>Vínculo com PCSX2 &amp; RetroArch</h3>
+                <p>
+                  Leitura 100% passiva via rede local (<code>PINE TCP</code> ou <code>UDP</code>), mantendo total
+                  segurança para <em>RetroAchievements</em>.
+                </p>
+              </article>
+
+              <article class="feature-item">
+                <h3>Scanner de Memória &amp; Coordenadas</h3>
+                <p>
+                  Informe ponteiros/endereços diretos (<code>X</code>, <code>Y</code>, <code>Z</code>) ou utilize a busca
+                  progressiva na RAM com suporte a pausa.
+                </p>
+              </article>
+
+              <article class="feature-item">
+                <h3>Calibração por Arraste &amp; Alertas</h3>
+                <p>
+                  Arraste o pino diretamente sobre o mapa para ajustar <code>ΔX</code>/<code>ΔY</code> e ative alertas de
+                  proximidade com borda colorida pela marcação.
+                </p>
+              </article>
+            </div>
+          </section>
+
+          <section class="home-panel home-history-panel">
+            <div class="home-panel-head">
+              <h2>Histórico Salvo ({{ history().length }})</h2>
+              <div class="row">
+                <button type="button" class="btn-chip" (click)="exportHistoryJson()">
+                  Exportar
+                </button>
+                <label class="btn-chip file-btn">
+                  Importar
+                  <input type="file" accept="application/json" (change)="onImportJsonFile($event)" hidden />
+                </label>
+              </div>
+            </div>
+            <p class="hint">Clique em um perfil salvo para restaurar as configurações e abrir o mapa.</p>
+
+            <div class="home-history-list">
+              @for (item of history(); track item.id) {
+                <div class="home-history-card" (click)="loadFromHistory(item)">
+                  <div class="home-history-meta">
+                    <strong class="truncate">{{ item.title }}</strong>
+                    <span class="hint truncate">{{ item.mapUrl }}</span>
+                    <div class="home-history-badges">
+                      <span class="badge-tag">{{ item.emulator.toUpperCase() }}</span>
+                      @if (item.gameId) {
+                        <span class="badge-tag muted-tag">{{ item.gameId }}</span>
+                      }
+                    </div>
+                  </div>
+                  <div class="row">
+                    <span class="open-hint">Abrir →</span>
+                    <button
+                      type="button"
+                      class="btn-danger"
+                      title="Excluir do histórico"
+                      (click)="$event.stopPropagation(); deleteFromHistory(item.id)"
+                    >
+                      X
+                    </button>
+                  </div>
+                </div>
+              } @empty {
+                <div class="empty-history">
+                  <p class="hint">
+                    Nenhum histórico salvo ainda. Configure um mapa no painel lateral ou escolha JeanRopke / MapGenie acima e salve para acessá-lo rapidamente por aqui.
+                  </p>
+                </div>
+              }
+            </div>
+          </section>
         </div>
       </div>
     }
@@ -92,43 +205,95 @@
   <!-- Aba lateral retrátil direita (itens 1.2 a 1.7) -->
   @if (drawerOpen()) {
     <aside class="drawer">
-      <!-- 1.2 Site, Botões Iniciais e Título + 1.3 Histórico Rápido -->
-      <section class="card">
-        <h3>1. Site do Mapa & Título</h3>
-        <label>Título para o Histórico</label>
-        <input
-          type="text"
-          [(ngModel)]="activeProfile().title"
-          placeholder="Ex: GTA III - Liberty City"
-        />
-
-        <label>Link do Mapa (MapGenie / JeanRopke)</label>
-        <div class="row">
-          <input type="url" [(ngModel)]="activeProfile().mapUrl" placeholder="https://..." />
-          <button type="button" class="btn-primary" (click)="loadMap()">Abrir</button>
+      <!-- Site do Mapa & Título + Histórico embutido no mesmo card -->
+      <section
+        class="card card-map-source"
+        (pointerdown)="onHistoryTabPointerDown($event)"
+        (pointermove)="onHistoryTabPointerMove($event)"
+        (pointerup)="onHistoryTabPointerUp($event)"
+      >
+        <div class="card-head-row">
+          <h3>{{ historyTabOpen() ? 'Histórico Salvo' : 'Site do Mapa' }}</h3>
+          <button
+            type="button"
+            class="btn-chip history-toggle-btn"
+            [class.open]="historyTabOpen()"
+            [title]="historyTabOpen() ? 'Fechar Histórico' : 'Abrir Histórico'"
+            (click)="onHistoryTabClick()"
+          >
+            {{ historyTabOpen() ? 'Fechar ×' : 'Histórico (' + history().length + ')' }}
+          </button>
         </div>
 
-        <div class="preset-grid">
-          @for (preset of presets; track preset.id) {
-            <button type="button" class="btn-chip" (click)="applyPreset(preset)">
-              {{ preset.label }}
-            </button>
-          }
-        </div>
+        <div class="card-map-source-body">
+          <div class="card-pane" [class.hidden-pane]="historyTabOpen()">
+            <label>Título para o Histórico</label>
+            <input
+              type="text"
+              [(ngModel)]="activeProfile().title"
+              placeholder="Ex: Meu Jogo - Mapa"
+            />
 
-        <div class="row mt-sm">
-          <button type="button" class="btn-secondary" (click)="saveCurrentToHistory(false)">
-            Salvar no Histórico
-          </button>
-          <button type="button" class="btn-secondary" (click)="saveCurrentToHistory(true)">
-            Salvar como Novo
-          </button>
+            <label>Link do Mapa (MapGenie / JeanRopke)</label>
+            <div class="row">
+              <input type="url" [(ngModel)]="activeProfile().mapUrl" placeholder="https://..." />
+              <button type="button" class="btn-primary" (click)="loadMap()">Abrir</button>
+            </div>
+
+            <div class="preset-grid">
+              @for (preset of presets; track preset.id) {
+                <button type="button" class="btn-chip" (click)="applyPreset(preset)">
+                  {{ preset.label }}
+                </button>
+              }
+            </div>
+
+            <div class="row mt-sm">
+              <button type="button" class="btn-secondary" (click)="saveCurrentToHistory(false)">
+                Salvar no Histórico
+              </button>
+              <button type="button" class="btn-secondary" (click)="saveCurrentToHistory(true)">
+                Salvar como Novo
+              </button>
+            </div>
+          </div>
+
+          <div class="card-pane history-pane" [class.hidden-pane]="!historyTabOpen()">
+            <div class="row">
+              <button type="button" class="btn-primary" (click)="saveCurrentToHistory(false)">
+                Gravar Tudo
+              </button>
+              <button type="button" class="btn-secondary" (click)="exportHistoryJson()">
+                Exportar
+              </button>
+              <label class="btn-secondary file-btn">
+                Importar
+                <input type="file" accept="application/json" (change)="onImportJsonFile($event)" hidden />
+              </label>
+            </div>
+
+            <div class="history-list">
+              @for (item of history(); track item.id) {
+                <div class="history-item">
+                  <div class="history-info" (click)="loadFromHistory(item)">
+                    <strong>{{ item.title }}</strong>
+                    <span class="hint">{{ item.emulator.toUpperCase() }} • {{ item.gameId || 'Sem ID' }}</span>
+                  </div>
+                  <button type="button" class="btn-danger" (click)="deleteFromHistory(item.id)">
+                    X
+                  </button>
+                </div>
+              } @empty {
+                <p class="hint">Nenhum perfil gravado ainda.</p>
+              }
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- 1.4 Vínculo com PCSX2 / RetroArch & 1.45 Validação -->
+      <!-- Vínculo com PCSX2 / RetroArch -->
       <section class="card">
-        <h3>2. Emulador (PCSX2 / RetroArch)</h3>
+        <h3>Emulador</h3>
         @if (isDesktop) {
           <div class="row">
             <select
@@ -199,7 +364,7 @@
           <input
             type="text"
             [(ngModel)]="activeProfile().gameId"
-            placeholder="Ex: SLUS-20062"
+            placeholder="Ex: ID do Jogo"
           />
         } @else {
           <label>WebSocket do PC na rede Wi-Fi</label>
@@ -219,9 +384,9 @@
         }
       </section>
 
-      <!-- 1.5 Personagem: Endereço de Memória ou Busca -->
+      <!-- Personagem: Endereço de Memória ou Busca -->
       <section class="card">
-        <h3>3. Personagem (Memória & Busca)</h3>
+        <h3>Personagem</h3>
         <div class="grid-2">
           <div>
             <label>Base / Ponteiro (Hex)</label>
@@ -357,9 +522,9 @@
         }
       </section>
 
-      <!-- 1.6 Reposicionamento no Mapa & 2.4 Diferença por Arraste + Seletor de Ícone PNG -->
+      <!-- Reposicionamento no Mapa & Seletor de Ícone PNG -->
       <section class="card">
-        <h3>4. Reposicionamento & Ícone</h3>
+        <h3>Reposicionamento & Ícone</h3>
 
         @if (isDesktop) {
           <div class="row window-picker-head">
@@ -438,36 +603,28 @@
         }
       </section>
 
-      <!-- 1.7 Gravação Completa & Recuperação do Histórico -->
+      <!-- Alertas de Proximidade -->
       <section class="card">
-        <h3>5. Histórico Salvo</h3>
-        <div class="row">
-          <button type="button" class="btn-primary" (click)="saveCurrentToHistory(false)">
-            Gravar Tudo
-          </button>
-          <button type="button" class="btn-secondary" (click)="exportHistoryJson()">
-            Exportar JSON
-          </button>
-          <label class="btn-secondary file-btn">
-            Importar
-            <input type="file" accept="application/json" (change)="onImportJsonFile($event)" hidden />
-          </label>
-        </div>
-
-        <div class="history-list">
-          @for (item of history(); track item.id) {
-            <div class="history-item">
-              <div class="history-info" (click)="loadFromHistory(item)">
-                <strong>{{ item.title }}</strong>
-                <span class="hint">{{ item.emulator.toUpperCase() }} • {{ item.gameId || 'Sem ID' }}</span>
-              </div>
-              <button type="button" class="btn-danger" (click)="deleteFromHistory(item.id)">
-                X
-              </button>
-            </div>
-          } @empty {
-            <p class="hint">Nenhum perfil gravado ainda.</p>
-          }
+        <h3>Alertas de Proximidade</h3>
+        <label class="checkbox-row">
+          <input type="checkbox" [(ngModel)]="activeProfile().alerts.enableProximityAlerts" />
+          <span>Alertar marcações de eventos próximo ao jogador</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" [(ngModel)]="activeProfile().alerts.onlyActiveMarkers" />
+          <span>Validar apenas marcações ativas</span>
+        </label>
+        <div class="grid-2 mt-sm">
+          <div>
+            <label>Raio de validação (px)</label>
+            <input
+              type="number"
+              min="10"
+              max="400"
+              step="5"
+              [(ngModel)]="activeProfile().alerts.radiusPx"
+            />
+          </div>
         </div>
       </section>
     </aside>
@@ -478,7 +635,12 @@
   }
 
   @if (feedbackMessage()) {
-    <div class="toast-bottom" role="status">
+    <div
+      class="toast-bottom"
+      role="status"
+      [style.borderColor]="feedbackBorderColor() || null"
+      [style.borderWidth]="feedbackBorderColor() ? '2px' : null"
+    >
       <span>{{ feedbackMessage() }}</span>
       <button type="button" class="toast-close" aria-label="Fechar alerta" (click)="dismissToast()">
         ×

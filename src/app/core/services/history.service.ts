@@ -1,5 +1,5 @@
 import { Injectable, signal } from '@angular/core';
-import { GameProfile } from '../models/game-profile.model';
+import { GameProfile, createDefaultAlertConfig } from '../models/game-profile.model';
 
 const STORAGE_KEY = 'gamelivemap.profiles.v1';
 
@@ -18,7 +18,7 @@ export class HistoryService {
         return [];
       }
       const parsed = JSON.parse(raw) as GameProfile[];
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? parsed.map((p) => this.normalizeProfile(p)) : [];
     } catch {
       return [];
     }
@@ -31,8 +31,9 @@ export class HistoryService {
     try {
       const diskProfiles = await window.gameLiveMapDesktop.loadProfiles();
       if (Array.isArray(diskProfiles) && diskProfiles.length > 0) {
-        this.profiles.set(diskProfiles);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(diskProfiles));
+        const normalized = diskProfiles.map((p) => this.normalizeProfile(p));
+        this.profiles.set(normalized);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
       }
     } catch {
       // Fallback silencioso para localStorage
@@ -92,9 +93,25 @@ export class HistoryService {
     if (!Array.isArray(parsed)) {
       throw new Error('Formato inválido: esperado um array JSON de perfis.');
     }
-    const merged = [...parsed, ...this.profiles().filter((p) => !parsed.some((n) => n.id === p.id))];
+    const normalized = parsed.map((p) => this.normalizeProfile(p));
+    const merged = [...normalized, ...this.profiles().filter((p) => !normalized.some((n) => n.id === p.id))];
     this.persist(merged);
-    return parsed.length;
+    return normalized.length;
+  }
+
+  private normalizeProfile(profile: GameProfile): GameProfile {
+    const defaults = createDefaultAlertConfig();
+    return {
+      ...profile,
+      alerts: {
+        enableProximityAlerts: profile.alerts?.enableProximityAlerts ?? defaults.enableProximityAlerts,
+        onlyActiveMarkers: profile.alerts?.onlyActiveMarkers ?? defaults.onlyActiveMarkers,
+        radiusPx:
+          typeof profile.alerts?.radiusPx === 'number' && Number.isFinite(profile.alerts.radiusPx)
+            ? profile.alerts.radiusPx
+            : defaults.radiusPx
+      }
+    };
   }
 }
 
