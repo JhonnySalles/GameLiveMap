@@ -28,6 +28,7 @@ export interface NearbyMapMarker {
   id: string;
   label: string;
   distancePx: number;
+  distanceMap?: number;
   color: string | null;
 }
 
@@ -79,6 +80,7 @@ export interface DesktopBridge {
     id?: string;
     label?: string;
     distancePx?: number;
+    distanceMap?: number;
     extraCount?: number;
     borderColor?: string | null;
   }) => Promise<boolean>;
@@ -86,12 +88,16 @@ export interface DesktopBridge {
   findNearbyMarkers: (payload: {
     mapX: number;
     mapY: number;
-    radiusPx: number;
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
     onlyActive: boolean;
   }) => Promise<NearbyMapMarker[]>;
   setMapProximityRadius: (payload: {
     visible: boolean;
-    radiusPx: number;
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
     activeColor?: string | null;
   }) => Promise<boolean>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
@@ -104,7 +110,9 @@ export interface DesktopBridge {
     iconFileName?: string;
     anchorBottom?: boolean;
     radiusVisible?: boolean;
-    radiusPx?: number;
+    radiusDistance?: number;
+    deltaMapX?: number;
+    deltaMapY?: number;
     radiusColor?: string;
     keepIconVisible?: boolean;
   }) => Promise<boolean>;
@@ -113,7 +121,9 @@ export interface DesktopBridge {
     iconFileName: string;
     anchorBottom?: boolean;
     radiusVisible?: boolean;
-    radiusPx?: number;
+    radiusDistance?: number;
+    deltaMapX?: number;
+    deltaMapY?: number;
     keepIconVisible?: boolean;
   }) => Promise<boolean>;
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => void;

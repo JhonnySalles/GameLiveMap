@@ -75,7 +75,7 @@ describe('HistoryService & MapHubComponent Persistence', () => {
       alerts: {
         enableProximityAlerts: true,
         onlyActiveMarkers: false,
-        radiusPx: 135
+        radiusDistance: 135
       },
       scannerConfig: {
         startHex: '0x00200000',
@@ -116,7 +116,7 @@ describe('HistoryService & MapHubComponent Persistence', () => {
     expect(saved.alerts).toEqual({
       enableProximityAlerts: true,
       onlyActiveMarkers: false,
-      radiusPx: 135
+      radiusDistance: 135
     });
     expect(saved.scannerConfig).toEqual({
       startHex: '0x00200000',
@@ -134,27 +134,41 @@ describe('HistoryService & MapHubComponent Persistence', () => {
     expect('executablePath' in exported[0]).toBeFalse();
   });
 
-  it('deve normalizar perfis legados ou parciais com segurança', () => {
+  it('deve normalizar perfis legados ou parciais e migrar radiusPx antigo para radiusDistance', () => {
     const legacyRaw = JSON.stringify([
       {
         id: 'legacy-1',
         title: 'Perfil Antigo',
         mapUrl: 'https://jeanropke.github.io/GTAIIIMap/',
+        provider: 'JeanRopke',
+        alerts: {
+          enableProximityAlerts: true,
+          onlyActiveMarkers: true,
+          radiusPx: 50
+        }
+      },
+      {
+        id: 'legacy-2',
+        title: 'Perfil Sem Alertas',
+        mapUrl: 'https://jeanropke.github.io/GTAVCMap/',
         provider: 'JeanRopke'
       }
     ]);
 
     const count = service.importJson(legacyRaw);
-    expect(count).toBe(1);
+    expect(count).toBe(2);
 
-    const imported = service.profiles()[0];
-    expect(imported.playerIconId).toBe('arrow-cyan');
-    expect(imported.keepIconVisible).toBeFalse();
-    expect(imported.alerts.enableProximityAlerts).toBeFalse();
-    expect(imported.alerts.onlyActiveMarkers).toBeTrue();
-    expect(imported.alerts.radiusPx).toBe(50);
-    expect(imported.memoryConfig.addressHex).toBeTruthy();
-    expect(imported.calibration.scaleX).toBe(1);
+    const legacyWithPx = service.profiles().find((p) => p.id === 'legacy-1')!;
+    expect(legacyWithPx.alerts.radiusDistance).toBe(120);
+
+    const legacyEmpty = service.profiles().find((p) => p.id === 'legacy-2')!;
+    expect(legacyEmpty.playerIconId).toBe('arrow-cyan');
+    expect(legacyEmpty.keepIconVisible).toBeFalse();
+    expect(legacyEmpty.alerts.enableProximityAlerts).toBeFalse();
+    expect(legacyEmpty.alerts.onlyActiveMarkers).toBeTrue();
+    expect(legacyEmpty.alerts.radiusDistance).toBe(120);
+    expect(legacyEmpty.memoryConfig.addressHex).toBeTruthy();
+    expect(legacyEmpty.calibration.scaleX).toBe(1);
   });
 
   it('deve capturar e restaurar todos os controles de tela no MapHubComponent preservando o emulador da sessão', () => {
@@ -251,7 +265,7 @@ describe('HistoryService & MapHubComponent Persistence', () => {
 
     expect(restored.alerts.enableProximityAlerts).toBeTrue();
     expect(restored.alerts.onlyActiveMarkers).toBeFalse();
-    expect(restored.alerts.radiusPx).toBe(180);
+    expect(restored.alerts.radiusDistance).toBe(180);
   });
 });
 

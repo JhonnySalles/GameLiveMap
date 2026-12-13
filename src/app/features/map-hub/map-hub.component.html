@@ -33,12 +33,12 @@
         <span
           class="nearby-pill"
           [style.borderColor]="currentItem.color || '#facc15'"
-          [title]="'Item próximo dentro do raio de ' + activeProfile().alerts.radiusPx + 'px'"
+          [title]="'Item próximo dentro do raio de ' + activeProfile().alerts.radiusDistance + ' un.'"
         >
           <span class="nearby-pill-body" [class.fading]="proximityPillFading()">
             <span class="nearby-dot" [style.background]="currentItem.color || '#facc15'"></span>
             <span class="nearby-text truncate">
-              Item próximo: {{ currentItem.label }} ({{ currentItem.distancePx }}px)
+              Item próximo: {{ currentItem.label }} ({{ currentItem.distanceMap !== undefined ? currentItem.distanceMap + ' un.' : currentItem.distancePx + 'px' }})
             </span>
           </span>
           @if (nearbyMarkers().length > 1) {
@@ -209,7 +209,7 @@
                         <span class="badge-tag muted-tag">Auto-Scroll</span>
                       }
                       @if (item.alerts.enableProximityAlerts) {
-                        <span class="badge-tag muted-tag">Alerta {{ item.alerts.radiusPx }}px</span>
+                        <span class="badge-tag muted-tag">Alerta {{ item.alerts.radiusDistance }} un.</span>
                       }
                     </div>
                   </div>
@@ -883,7 +883,7 @@
             class="badge-tag"
             [class.muted-tag]="!activeProfile().alerts.enableProximityAlerts"
           >
-            {{ activeProfile().alerts.enableProximityAlerts ? 'Raio Ativo (' + activeProfile().alerts.radiusPx + 'px)' : 'Inativo' }}
+            {{ activeProfile().alerts.enableProximityAlerts ? 'Raio Ativo (' + activeProfile().alerts.radiusDistance + ' un.)' : 'Inativo' }}
           </span>
         </div>
 
@@ -907,29 +907,29 @@
 
         <div class="radius-control-box mt-sm">
           <div class="row window-picker-head">
-            <label>Raio de validação (px)</label>
+            <label>Raio de validação (distância no mapa)</label>
             <input
               type="number"
               class="w-port"
               min="10"
-              max="400"
-              step="5"
-              [ngModel]="activeProfile().alerts.radiusPx"
+              max="2000"
+              step="10"
+              [ngModel]="activeProfile().alerts.radiusDistance"
               (ngModelChange)="updateAlertRadius($event)"
             />
           </div>
           <input
             type="range"
             class="radius-slider"
-            min="15"
-            max="350"
-            step="5"
-            [ngModel]="activeProfile().alerts.radiusPx"
+            min="20"
+            max="600"
+            step="10"
+            [ngModel]="activeProfile().alerts.radiusDistance"
             (ngModelChange)="updateAlertRadius($event)"
           />
           <span class="hint">
             @if (activeProfile().alerts.enableProximityAlerts) {
-              Círculo semitransparente exibido ao redor do ícone no mapa ({{ activeProfile().alerts.radiusPx * 2 }}px de diâmetro).
+              Círculo semitransparente escalado ao mapa ({{ activeProfile().alerts.radiusDistance }} un. de raio — independente do zoom).
             } @else {
               Ative a opção acima para exibir o raio de verificação no mapa e monitorar itens próximos.
             }
@@ -961,7 +961,7 @@
                       ></span>
                       <strong class="truncate">{{ item.label }}</strong>
                     </div>
-                    <span class="nearby-dist">{{ item.distancePx }}px</span>
+                    <span class="nearby-dist">{{ item.distanceMap !== undefined ? item.distanceMap + ' un.' : item.distancePx + 'px' }}</span>
                   </div>
                 }
               </div>
@@ -971,7 +971,7 @@
               </span>
             } @else {
               <span class="hint">
-                Nenhum item próximo detectado dentro de {{ activeProfile().alerts.radiusPx }}px.
+                Nenhum item próximo detectado dentro de {{ activeProfile().alerts.radiusDistance }} un. no mapa.
               </span>
             }
           </div>
@@ -1005,7 +1005,7 @@
       >
         <div class="proximity-banner-body" [class.fading]="proximityPillFading()">
           <span class="nearby-dot" [style.background]="webItem.color || '#facc15'"></span>
-          <span>Item próximo: {{ webItem.label }} ({{ webItem.distancePx }}px)</span>
+          <span>Item próximo: {{ webItem.label }} ({{ webItem.distanceMap !== undefined ? webItem.distanceMap + ' un.' : webItem.distancePx + 'px' }})</span>
           @if (nearbyMarkers().length > 1) {
             <span class="nearby-more">+{{ nearbyMarkers().length - 1 }} no raio</span>
           }

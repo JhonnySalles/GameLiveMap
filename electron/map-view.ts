@@ -272,7 +272,10 @@ const PAGE_BRIDGE_SCRIPT = `
   let leafletRadiusEl = null;
   let mapboxRadiusEl = null;
   let proximityRadiusVisible = false;
-  let proximityRadiusPx = 50;
+  let proximityRadiusDistance = 120;
+  let proximityDeltaMapX = 0;
+  let proximityDeltaMapY = 0;
+  let proximityFallbackZoomRef = null;
   let proximityActiveColor = '';
 
   let keepIconVisibleEnabled = false;
@@ -406,8 +409,20 @@ const PAGE_BRIDGE_SCRIPT = `
   function ensureMapRecheckBound(map) {
     if (!map || map.__glmRecheckBound || typeof map.on !== 'function') return;
     map.__glmRecheckBound = true;
-    try { map.on('zoomend', scheduleProximityRecheck); } catch (_) {}
-    try { map.on('moveend', scheduleProximityRecheck); } catch (_) {}
+    try { map.on('zoom', syncEmbeddedRadiusElements); } catch (_) {}
+    try { map.on('viewreset', syncEmbeddedRadiusElements); } catch (_) {}
+    try {
+      map.on('zoomend', function() {
+        syncEmbeddedRadiusElements();
+        scheduleProximityRecheck();
+      });
+    } catch (_) {}
+    try {
+      map.on('moveend', function() {
+        syncEmbeddedRadiusElements();
+        scheduleProximityRecheck();
+      });
+    } catch (_) {}
   }
 
   function ensureAutoPanInteractBound(map) {
@@ -614,6 +629,69 @@ const PAGE_BRIDGE_SCRIPT = `
     return null;
   }
 
+  function getEffectiveRadiusPx(detected, pos) {
+    const safeDist = Math.max(5, Number(proximityRadiusDistance) || 120);
+    const det = detected || detectMapEngine();
+    const refPos = pos || lastPos;
+    if (det && det.map && refPos) {
+      const map = det.map;
+      let dx = Number(proximityDeltaMapX) || 0;
+      let dy = Number(proximityDeltaMapY) || 0;
+
+      if (!(dx > 0 && dy > 0)) {
+        try {
+          const b = extractMapBounds(det);
+          if (b && Math.abs(b.east - b.west) > 1e-6 && Math.abs(b.north - b.south) > 1e-6) {
+            dx = (safeDist * Math.abs(b.east - b.west)) / 4000;
+            dy = (safeDist * Math.abs(b.north - b.south)) / 4000;
+          }
+        } catch (_) {}
+      }
+
+      if (dx > 0 && dy > 0) {
+        try {
+          if (det.engine === 'leaflet' && typeof map.latLngToContainerPoint === 'function') {
+            const p0 = map.latLngToContainerPoint([refPos.mapY, refPos.mapX]);
+            const px = map.latLngToContainerPoint([refPos.mapY, refPos.mapX + dx]);
+            const py = map.latLngToContainerPoint([refPos.mapY + dy, refPos.mapX]);
+            const rx = Math.hypot(px.x - p0.x, px.y - p0.y);
+            const ry = Math.hypot(py.x - p0.x, py.y - p0.y);
+            const r = (rx + ry) / 2;
+            if (Number.isFinite(r) && r > 0) {
+              return Math.max(2, Math.min(2400, r));
+            }
+          } else if (typeof map.project === 'function') {
+            const p0 = map.project([refPos.mapX, refPos.mapY]);
+            const px = map.project([refPos.mapX + dx, refPos.mapY]);
+            const py = map.project([refPos.mapX, refPos.mapY + dy]);
+            const rx = Math.hypot(px.x - p0.x, px.y - p0.y);
+            const ry = Math.hypot(py.x - p0.x, py.y - p0.y);
+            const r = (rx + ry) / 2;
+            if (Number.isFinite(r) && r > 0) {
+              return Math.max(2, Math.min(2400, r));
+            }
+          }
+        } catch (_) {}
+      }
+
+      try {
+        if (typeof map.getZoom === 'function') {
+          const z = Number(map.getZoom());
+          if (Number.isFinite(z)) {
+            if (proximityFallbackZoomRef === null) {
+              proximityFallbackZoomRef = z;
+            }
+            const scaled = (safeDist / 2.4) * Math.pow(2, z - proximityFallbackZoomRef);
+            if (Number.isFinite(scaled) && scaled > 0) {
+              return Math.max(2, Math.min(2400, scaled));
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    return Math.max(5, Math.min(600, safeDist / 2.4));
+  }
+
   function applyRadiusElementStyle(el) {
     if (!el) return;
     el.style.left = '50%';
@@ -622,8 +700,8 @@ const PAGE_BRIDGE_SCRIPT = `
       el.style.display = 'none';
       return;
     }
-    const radius = Math.max(10, Math.min(600, Number(proximityRadiusPx) || 50));
-    const diameter = radius * 2;
+    const radius = getEffectiveRadiusPx(detectMapEngine(), lastPos);
+    const diameter = Math.max(4, Math.round(radius * 2));
     const activeCol = proximityActiveColor ? normalizeColor(proximityActiveColor) : null;
     el.style.display = 'block';
     el.style.width = diameter + 'px';
@@ -651,7 +729,7 @@ const PAGE_BRIDGE_SCRIPT = `
       'position:absolute;left:50%;top:' + (currentAnchorBottom ? '100%' : '50%') + ';' +
       'pointer-events:none;user-select:none;border-radius:50%;box-sizing:border-box;' +
       'transform:translate(-50%,-50%);display:none;z-index:0;' +
-      'transition:width 0.12s ease-out,height 0.12s ease-out,background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease;';
+      'transition:background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease;';
 
     const imgEl = document.createElement('img');
     imgEl.className = 'glm-player-img';
@@ -941,7 +1019,7 @@ const PAGE_BRIDGE_SCRIPT = `
       'position:absolute;left:50%;top:' + topPct + ';' +
       'pointer-events:none;user-select:none;border-radius:50%;box-sizing:border-box;' +
       'transform:translate(-50%,-50%);display:none;z-index:0;' +
-      'transition:width 0.12s ease-out,height 0.12s ease-out,background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease;';
+      'transition:background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease;';
 
     let visualHtml = '';
     if (currentIconDataUrl) {
@@ -1416,7 +1494,15 @@ const PAGE_BRIDGE_SCRIPT = `
       if (p.iconDataUrl) currentIconDataUrl = p.iconDataUrl;
       if (typeof p.anchorBottom === 'boolean') currentAnchorBottom = p.anchorBottom;
       if (typeof p.radiusVisible === 'boolean') proximityRadiusVisible = p.radiusVisible;
-      if (typeof p.radiusPx === 'number' && Number.isFinite(p.radiusPx)) proximityRadiusPx = p.radiusPx;
+      if (typeof p.radiusDistance === 'number' && Number.isFinite(p.radiusDistance)) {
+        proximityRadiusDistance = Math.max(5, p.radiusDistance);
+      }
+      if (typeof p.deltaMapX === 'number' && Number.isFinite(p.deltaMapX)) {
+        proximityDeltaMapX = Math.max(0, p.deltaMapX);
+      }
+      if (typeof p.deltaMapY === 'number' && Number.isFinite(p.deltaMapY)) {
+        proximityDeltaMapY = Math.max(0, p.deltaMapY);
+      }
       if (typeof p.radiusColor === 'string') proximityActiveColor = p.radiusColor;
       if (typeof p.keepIconVisible === 'boolean') keepIconVisibleEnabled = p.keepIconVisible;
       if (isMarkerDragging) {
@@ -1454,8 +1540,14 @@ const PAGE_BRIDGE_SCRIPT = `
     setProximityRadius(p) {
       if (!p || typeof p !== 'object') return false;
       if (typeof p.visible === 'boolean') proximityRadiusVisible = p.visible;
-      if (typeof p.radiusPx === 'number' && Number.isFinite(p.radiusPx)) {
-        proximityRadiusPx = Math.max(10, Math.min(600, p.radiusPx));
+      if (typeof p.radiusDistance === 'number' && Number.isFinite(p.radiusDistance)) {
+        proximityRadiusDistance = Math.max(5, Math.min(5000, p.radiusDistance));
+      }
+      if (typeof p.deltaMapX === 'number' && Number.isFinite(p.deltaMapX)) {
+        proximityDeltaMapX = Math.max(0, p.deltaMapX);
+      }
+      if (typeof p.deltaMapY === 'number' && Number.isFinite(p.deltaMapY)) {
+        proximityDeltaMapY = Math.max(0, p.deltaMapY);
       }
       if ('activeColor' in p) {
         proximityActiveColor = typeof p.activeColor === 'string' ? p.activeColor : '';
@@ -1512,7 +1604,9 @@ const PAGE_BRIDGE_SCRIPT = `
         mapX: Number(c.lng),
         mapY: Number(c.lat),
         radiusVisible: p.radiusVisible,
-        radiusPx: p.radiusPx,
+        radiusDistance: p.radiusDistance,
+        deltaMapX: p.deltaMapX,
+        deltaMapY: p.deltaMapY,
         keepIconVisible: p.keepIconVisible
       });
     },
@@ -1538,11 +1632,22 @@ const PAGE_BRIDGE_SCRIPT = `
       const detected = detectMapEngine();
       if (!detected) return [];
       const map = detected.map;
-      const radiusPx = Math.max(5, Number(opts && opts.radiusPx) || 50);
+      if (opts && typeof opts.radiusDistance === 'number' && Number.isFinite(opts.radiusDistance)) {
+        proximityRadiusDistance = Math.max(5, opts.radiusDistance);
+      }
+      if (opts && typeof opts.deltaMapX === 'number' && Number.isFinite(opts.deltaMapX)) {
+        proximityDeltaMapX = Math.max(0, opts.deltaMapX);
+      }
+      if (opts && typeof opts.deltaMapY === 'number' && Number.isFinite(opts.deltaMapY)) {
+        proximityDeltaMapY = Math.max(0, opts.deltaMapY);
+      }
       const onlyActive = !(opts && opts.onlyActive === false);
       const mapX = Number(opts && opts.mapX);
       const mapY = Number(opts && opts.mapY);
       if (!Number.isFinite(mapX) || !Number.isFinite(mapY)) return [];
+
+      const radiusDistUnits = Math.max(5, Number(proximityRadiusDistance) || 120);
+      const radiusPx = getEffectiveRadiusPx(detected, { mapX, mapY });
 
       let container = null;
       let playerPt = null;
@@ -1891,11 +1996,21 @@ const PAGE_BRIDGE_SCRIPT = `
         const clean = sanitizeMarkerLabel(label);
         if (!clean || !id) return;
         const roundedDist = Math.round(distPx);
+        const distanceMap = Math.max(0, Math.round((distPx / Math.max(1e-3, radiusPx)) * radiusDistUnits));
         const existing = resultsById.get(id);
         if (!existing) {
-          resultsById.set(id, { id: id, label: clean, distancePx: roundedDist, color: color || null });
+          resultsById.set(id, {
+            id: id,
+            label: clean,
+            distancePx: roundedDist,
+            distanceMap: distanceMap,
+            color: color || null
+          });
         } else {
-          if (roundedDist < existing.distancePx) existing.distancePx = roundedDist;
+          if (roundedDist < existing.distancePx) {
+            existing.distancePx = roundedDist;
+            existing.distanceMap = distanceMap;
+          }
           if (!existing.color && color) existing.color = color;
         }
       }
@@ -2021,8 +2136,8 @@ const PAGE_BRIDGE_SCRIPT = `
       if (detected.engine === 'mapbox' && typeof map.queryRenderedFeatures === 'function') {
         try {
           const bbox = [
-            [playerPt.x - radiusPx, playerPt.y - radiusPx],
-            [playerPt.x + radiusPx, playerPt.y + radiusPx]
+            [Math.max(0, playerPt.x - radiusPx), Math.max(0, playerPt.y - radiusPx)],
+            [Math.min(containerRect.width, playerPt.x + radiusPx), Math.min(containerRect.height, playerPt.y + radiusPx)]
           ];
           const features = map.queryRenderedFeatures(bbox) || [];
           for (let i = 0; i < features.length; i++) {
@@ -2290,6 +2405,7 @@ export interface ProximityBannerPayload {
   id?: string;
   label?: string;
   distancePx?: number;
+  distanceMap?: number;
   extraCount?: number;
   borderColor?: string | null;
 }
@@ -2773,9 +2889,11 @@ export class MapViewManager {
       view.setVisible(true);
       const color = this.sanitizeBorderColor(this.proximityBannerState.borderColor, '#facc15');
       const distSuffix =
-        typeof this.proximityBannerState.distancePx === 'number'
-          ? ` (${Math.round(this.proximityBannerState.distancePx)}px)`
-          : '';
+        typeof this.proximityBannerState.distanceMap === 'number'
+          ? ` (${Math.round(this.proximityBannerState.distanceMap)} un.)`
+          : typeof this.proximityBannerState.distancePx === 'number'
+            ? ` (${Math.round(this.proximityBannerState.distancePx)}px)`
+            : '';
       const extraCount = this.proximityBannerState.extraCount ?? 0;
       const payload = {
         visible: true,
@@ -2894,7 +3012,9 @@ export class MapViewManager {
     iconDataUrl?: string;
     anchorBottom?: boolean;
     radiusVisible?: boolean;
-    radiusPx?: number;
+    radiusDistance?: number;
+    deltaMapX?: number;
+    deltaMapY?: number;
     radiusColor?: string;
     keepIconVisible?: boolean;
   }): Promise<boolean> {
@@ -2920,7 +3040,9 @@ export class MapViewManager {
 
   async setProximityRadius(payload: {
     visible: boolean;
-    radiusPx: number;
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
     activeColor?: string | null;
   }): Promise<boolean> {
     if (!this.mapView) {
@@ -2929,7 +3051,9 @@ export class MapViewManager {
     const ok = await this.runOnPage<boolean>(
       `window.__glmApi.setProximityRadius(${JSON.stringify({
         visible: payload.visible,
-        radiusPx: payload.radiusPx,
+        radiusDistance: payload.radiusDistance,
+        deltaMapX: payload.deltaMapX,
+        deltaMapY: payload.deltaMapY,
         activeColor: payload.activeColor ?? ''
       })})`
     );
@@ -2947,7 +3071,9 @@ export class MapViewManager {
     iconDataUrl: string;
     anchorBottom?: boolean;
     radiusVisible?: boolean;
-    radiusPx?: number;
+    radiusDistance?: number;
+    deltaMapX?: number;
+    deltaMapY?: number;
     keepIconVisible?: boolean;
   }): Promise<boolean> {
     if (!this.mapView) {
@@ -2971,13 +3097,17 @@ export class MapViewManager {
   async findNearbyMarkers(payload: {
     mapX: number;
     mapY: number;
-    radiusPx: number;
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
     onlyActive: boolean;
-  }): Promise<Array<{ id: string; label: string; distancePx: number; color: string | null }>> {
+  }): Promise<Array<{ id: string; label: string; distancePx: number; distanceMap?: number; color: string | null }>> {
     if (!this.mapView) {
       return [];
     }
-    const res = await this.runOnPage<Array<{ id: string; label: string; distancePx: number; color: string | null }>>(
+    const res = await this.runOnPage<
+      Array<{ id: string; label: string; distancePx: number; distanceMap?: number; color: string | null }>
+    >(
       `window.__glmApi.findNearbyMarkers(${JSON.stringify(payload)})`
     );
     return Array.isArray(res) ? res : [];

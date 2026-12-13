@@ -25,7 +25,10 @@ export const PLAYER_ICONS: PlayerIconOption[] = [
 export interface AlertConfig {
   enableProximityAlerts: boolean;
   onlyActiveMarkers: boolean;
-  radiusPx: number;
+  /** Raio de validação em unidades de distância do mapa/mundo (independente do zoom). */
+  radiusDistance: number;
+  /** Campo legado mantido opcional apenas para migração de perfis antigos. */
+  radiusPx?: number;
 }
 
 export interface ScannerConfig {
@@ -43,7 +46,7 @@ export function createDefaultAlertConfig(): AlertConfig {
   return {
     enableProximityAlerts: false,
     onlyActiveMarkers: true,
-    radiusPx: 50
+    radiusDistance: 120
   };
 }
 

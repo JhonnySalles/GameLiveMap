@@ -23,16 +23,28 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     id?: string;
     label?: string;
     distancePx?: number;
+    distanceMap?: number;
     extraCount?: number;
     borderColor?: string | null;
   }) => ipcRenderer.invoke('map:set-proximity-banner', payload),
   onMapProximityBannerDismissed: (cb: () => void) => {
     ipcRenderer.on('map:proximity-banner-dismissed', () => cb());
   },
-  findNearbyMarkers: (payload: { mapX: number; mapY: number; radiusPx: number; onlyActive: boolean }) =>
-    ipcRenderer.invoke('map:find-nearby-markers', payload),
-  setMapProximityRadius: (payload: { visible: boolean; radiusPx: number; activeColor?: string | null }) =>
-    ipcRenderer.invoke('map:set-proximity-radius', payload),
+  findNearbyMarkers: (payload: {
+    mapX: number;
+    mapY: number;
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
+    onlyActive: boolean;
+  }) => ipcRenderer.invoke('map:find-nearby-markers', payload),
+  setMapProximityRadius: (payload: {
+    visible: boolean;
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
+    activeColor?: string | null;
+  }) => ipcRenderer.invoke('map:set-proximity-radius', payload),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
   setMapKeepIconVisible: (enabled: boolean) =>
@@ -44,7 +56,9 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     iconFileName?: string;
     anchorBottom?: boolean;
     radiusVisible?: boolean;
-    radiusPx?: number;
+    radiusDistance?: number;
+    deltaMapX?: number;
+    deltaMapY?: number;
     radiusColor?: string;
     keepIconVisible?: boolean;
   }) => ipcRenderer.invoke('map:update-marker', payload),
@@ -54,7 +68,9 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     iconFileName: string;
     anchorBottom?: boolean;
     radiusVisible?: boolean;
-    radiusPx?: number;
+    radiusDistance?: number;
+    deltaMapX?: number;
+    deltaMapY?: number;
     keepIconVisible?: boolean;
   }) => ipcRenderer.invoke('map:plot-test-marker', payload),
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => {

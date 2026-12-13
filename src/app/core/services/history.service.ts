@@ -201,7 +201,14 @@ export class HistoryService {
         enableProximityAlerts:
           profile.alerts?.enableProximityAlerts ?? alertDefaults.enableProximityAlerts,
         onlyActiveMarkers: profile.alerts?.onlyActiveMarkers ?? alertDefaults.onlyActiveMarkers,
-        radiusPx: numOr(profile.alerts?.radiusPx, alertDefaults.radiusPx)
+        radiusDistance:
+          typeof profile.alerts?.radiusDistance === 'number' &&
+          Number.isFinite(profile.alerts.radiusDistance)
+            ? Math.max(10, Math.min(2000, Math.round(profile.alerts.radiusDistance)))
+            : typeof profile.alerts?.radiusPx === 'number' &&
+                Number.isFinite(profile.alerts.radiusPx)
+              ? Math.max(20, Math.min(600, Math.round(profile.alerts.radiusPx * 2.4)))
+              : alertDefaults.radiusDistance
       },
       scannerConfig: {
         startHex: profile.scannerConfig?.startHex ?? scanDefaults.startHex,

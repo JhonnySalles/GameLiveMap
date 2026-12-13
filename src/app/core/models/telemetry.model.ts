@@ -262,3 +262,72 @@ export function computeCalibrationFromBounds(
     mapBounds: { ...bounds }
   };
 }
+
+/**
+ * Converte um raio de alerta definido em unidades do mapa/mundo (`radiusDistance`)
+ * para deltas equivalentes nas coordenadas geográficas/tiles do mapa (`deltaMapX`, `deltaMapY`),
+ * garantindo área coerente e escalonamento proporcional ao zoom (tanto Linear quanto WebMercator).
+ */
+export function computeRadiusMapDeltas(
+  radiusDistance: number,
+  cal: CalibrationConfig,
+  mapBounds?: MapGeoBounds,
+  referenceLat?: number
+): { deltaMapX: number; deltaMapY: number } {
+  const safeDist = Number.isFinite(radiusDistance) ? Math.max(5, radiusDistance) : 120;
+  const hasCalibratedScale = Boolean(
+    cal.worldBounds ||
+      cal.mapBounds ||
+      Math.abs(cal.scaleX - 1) > 1e-6 ||
+      Math.abs(cal.scaleY + 1) > 1e-6
+  );
+
+  if (hasCalibratedScale) {
+    const sx = Math.abs(cal.scaleX) > 1e-9 ? Math.abs(cal.scaleX) : 1;
+    const sy = Math.abs(cal.scaleY) > 1e-9 ? Math.abs(cal.scaleY) : sx;
+    const deltaMapX = safeDist * sx;
+
+    if (cal.projectionMode === 'mercator') {
+      const refLat = Number.isFinite(referenceLat) ? Number(referenceLat) : cal.baseMapY;
+      const mercY = latToMercatorDegY(refLat);
+      const nextLat = mercatorDegYToLat(mercY + safeDist * sy);
+      const deltaMapY = Math.max(1e-9, Math.abs(nextLat - refLat));
+      return { deltaMapX, deltaMapY };
+    }
+
+    return { deltaMapX, deltaMapY: safeDist * sy };
+  }
+
+  const effectiveBounds = cal.mapBounds ?? mapBounds;
+  if (effectiveBounds) {
+    const mapW = Math.abs(effectiveBounds.east - effectiveBounds.west);
+    const mapH = Math.abs(effectiveBounds.north - effectiveBounds.south);
+    if (mapW > 1e-6 && mapH > 1e-6) {
+      const refWorldSpan = 4000;
+      const sx = mapW / refWorldSpan;
+      const deltaMapX = safeDist * sx;
+      const isMercator =
+        Boolean(effectiveBounds.crsType && effectiveBounds.crsType.toUpperCase().includes('3857')) &&
+        Math.abs(effectiveBounds.north) <= 90 &&
+        Math.abs(effectiveBounds.south) <= 90;
+
+      if (isMercator) {
+        const mercSpan = Math.abs(
+          latToMercatorDegY(effectiveBounds.north) - latToMercatorDegY(effectiveBounds.south)
+        );
+        const sy = mercSpan / refWorldSpan;
+        const refLat = Number.isFinite(referenceLat)
+          ? Number(referenceLat)
+          : (effectiveBounds.south + effectiveBounds.north) / 2;
+        const nextLat = mercatorDegYToLat(latToMercatorDegY(refLat) + safeDist * sy);
+        const deltaMapY = Math.max(1e-9, Math.abs(nextLat - refLat));
+        return { deltaMapX, deltaMapY };
+      }
+
+      const sy = mapH / refWorldSpan;
+      return { deltaMapX, deltaMapY: safeDist * sy };
+    }
+  }
+
+  return { deltaMapX: 0, deltaMapY: 0 };
+}

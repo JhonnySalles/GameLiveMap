@@ -21,6 +21,7 @@ import {
   ScanCondition,
   WorldDimensions,
   computeCalibrationFromBounds,
+  computeRadiusMapDeltas,
   computeScaleFromTwoPoints,
   projectGameToMap
 } from '../../core/models/telemetry.model';
@@ -160,6 +161,12 @@ export class MapHubComponent implements OnDestroy {
             this.hasPlottedMarker.set(true);
           }
         });
+        const deltas = computeRadiusMapDeltas(
+          alerts?.radiusDistance ?? 120,
+          profile.calibration,
+          untracked(() => this.mapEngineInfo().mapBounds),
+          pos.mapY
+        );
         void window.gameLiveMapDesktop.updateMapMarker({
           mapX: pos.mapX,
           mapY: pos.mapY,
@@ -167,7 +174,9 @@ export class MapHubComponent implements OnDestroy {
           iconFileName: icon.fileName,
           anchorBottom: icon.anchorBottom,
           radiusVisible: !!alerts?.enableProximityAlerts,
-          radiusPx: alerts?.radiusPx ?? 50,
+          radiusDistance: alerts?.radiusDistance ?? 120,
+          deltaMapX: deltas.deltaMapX,
+          deltaMapY: deltas.deltaMapY,
           keepIconVisible
         });
       }
@@ -598,6 +607,9 @@ export class MapHubComponent implements OnDestroy {
         [field]: val
       }
     }));
+    if (isScaleChange && this.activeProfile().alerts?.enableProximityAlerts) {
+      this.syncProximityRadiusOverlay(this.activeProximityMarker()?.color ?? null);
+    }
   }
 
   multiplyCalibrationScale(factor: number): void {
@@ -631,6 +643,9 @@ export class MapHubComponent implements OnDestroy {
       };
     });
     const updated = this.activeProfile().calibration;
+    if (this.activeProfile().alerts?.enableProximityAlerts) {
+      this.syncProximityRadiusOverlay(this.activeProximityMarker()?.color ?? null);
+    }
     this.notify(`Escala multiplicada por ×${factor}: X=${updated.scaleX}, Y=${updated.scaleY}`);
   }
 
@@ -695,6 +710,9 @@ export class MapHubComponent implements OnDestroy {
         adjustOffsetY: 0
       }
     }));
+    if (this.activeProfile().alerts?.enableProximityAlerts) {
+      this.syncProximityRadiusOverlay(this.activeProximityMarker()?.color ?? null);
+    }
     this.notify(`Escala calibrada pelos 2 pontos: Escala X=${solved.scaleX}, Escala Y=${solved.scaleY}`);
   }
 
@@ -932,6 +950,7 @@ export class MapHubComponent implements OnDestroy {
     }
     const pos = this.projectedPosition();
     if (pos) {
+      const radiusCfg = this.getCurrentRadiusDeltas(pos.mapY);
       this.lastPlottedMapPos.set({ mapX: pos.mapX, mapY: pos.mapY });
       this.hasPlottedMarker.set(true);
       void window.gameLiveMapDesktop.updateMapMarker({
@@ -941,7 +960,9 @@ export class MapHubComponent implements OnDestroy {
         iconFileName: icon.fileName,
         anchorBottom: icon.anchorBottom,
         radiusVisible: !!profile.alerts?.enableProximityAlerts,
-        radiusPx: profile.alerts?.radiusPx ?? 50,
+        radiusDistance: radiusCfg.radiusDistance,
+        deltaMapX: radiusCfg.deltaMapX,
+        deltaMapY: radiusCfg.deltaMapY,
         keepIconVisible: !!profile.keepIconVisible
       });
       if (profile.alerts?.enableProximityAlerts) {
@@ -1129,6 +1150,9 @@ export class MapHubComponent implements OnDestroy {
       autoFitWorldBounds: true,
       calibration: cal
     }));
+    if (this.activeProfile().alerts?.enableProximityAlerts) {
+      this.syncProximityRadiusOverlay(this.activeProximityMarker()?.color ?? null);
+    }
     if (forceResetAdjust) {
       this.notify(
         `Mapa configurado pelas dimensões (${p.worldDimensions.width}x${p.worldDimensions.height} → ${
@@ -1278,13 +1302,16 @@ export class MapHubComponent implements OnDestroy {
     if (!window.gameLiveMapDesktop?.updateMapMarker) {
       return;
     }
+    const radiusCfg = this.getCurrentRadiusDeltas(y);
     const ok = await window.gameLiveMapDesktop.updateMapMarker({
       mapX: x,
       mapY: y,
       iconFileName: icon.fileName,
       anchorBottom: icon.anchorBottom,
       radiusVisible: !!alerts?.enableProximityAlerts,
-      radiusPx: alerts?.radiusPx ?? 50,
+      radiusDistance: radiusCfg.radiusDistance,
+      deltaMapX: radiusCfg.deltaMapX,
+      deltaMapY: radiusCfg.deltaMapY,
       keepIconVisible: !!this.activeProfile().keepIconVisible
     });
     if (!ok) {
@@ -1311,11 +1338,14 @@ export class MapHubComponent implements OnDestroy {
       this.notify('Plotagem direta no mapa externo disponível no app Windows (.exe).');
       return;
     }
+    const radiusCfg = this.getCurrentRadiusDeltas(this.mapEngineInfo().center?.mapY);
     const ok = await window.gameLiveMapDesktop.plotTestMarker({
       iconFileName: icon.fileName,
       anchorBottom: icon.anchorBottom,
       radiusVisible: !!alerts?.enableProximityAlerts,
-      radiusPx: alerts?.radiusPx ?? 50,
+      radiusDistance: radiusCfg.radiusDistance,
+      deltaMapX: radiusCfg.deltaMapX,
+      deltaMapY: radiusCfg.deltaMapY,
       keepIconVisible: !!this.activeProfile().keepIconVisible
     });
     if (!ok) {
@@ -1387,12 +1417,12 @@ export class MapHubComponent implements OnDestroy {
     if (!Number.isFinite(parsed)) {
       return;
     }
-    const clamped = Math.max(10, Math.min(400, Math.round(parsed)));
+    const clamped = Math.max(10, Math.min(2000, Math.round(parsed)));
     this.activeProfile.update((p) => ({
       ...p,
       alerts: {
         ...p.alerts,
-        radiusPx: clamped
+        radiusDistance: clamped
       }
     }));
 
@@ -1465,6 +1495,7 @@ export class MapHubComponent implements OnDestroy {
       id: item.id,
       label: item.label,
       distancePx: item.distancePx,
+      distanceMap: item.distanceMap,
       extraCount,
       borderColor: item.color || FALLBACK_ALERT_COLOR
     });
@@ -1560,6 +1591,27 @@ export class MapHubComponent implements OnDestroy {
     this.restartCarouselTimerIfNeeded();
   }
 
+  private getCurrentRadiusDeltas(refLat?: number): {
+    radiusDistance: number;
+    deltaMapX: number;
+    deltaMapY: number;
+  } {
+    const profile = this.activeProfile();
+    const radiusDistance = profile.alerts?.radiusDistance ?? 120;
+    const lat = refLat ?? this.projectedPosition()?.mapY ?? this.lastPlottedMapPos()?.mapY;
+    const deltas = computeRadiusMapDeltas(
+      radiusDistance,
+      profile.calibration,
+      this.mapEngineInfo().mapBounds,
+      lat
+    );
+    return {
+      radiusDistance,
+      deltaMapX: deltas.deltaMapX,
+      deltaMapY: deltas.deltaMapY
+    };
+  }
+
   private syncProximityRadiusOverlay(activeColor?: string | null): void {
     if (!this.isDesktop || !window.gameLiveMapDesktop?.setMapProximityRadius) {
       return;
@@ -1570,9 +1622,12 @@ export class MapHubComponent implements OnDestroy {
       this.projectedPosition() !== null ||
       this.lastPlottedMapPos() !== null;
     const visible = !!alerts?.enableProximityAlerts && this.mapLoaded() && hasMarker;
+    const radiusCfg = this.getCurrentRadiusDeltas();
     void window.gameLiveMapDesktop.setMapProximityRadius({
       visible,
-      radiusPx: alerts?.radiusPx ?? 50,
+      radiusDistance: radiusCfg.radiusDistance,
+      deltaMapX: radiusCfg.deltaMapX,
+      deltaMapY: radiusCfg.deltaMapY,
       activeColor: visible ? (activeColor ?? null) : null
     });
   }
@@ -1604,10 +1659,13 @@ export class MapHubComponent implements OnDestroy {
         this.syncProximityRadiusOverlay(null);
         return;
       }
+      const radiusCfg = this.getCurrentRadiusDeltas(mapY);
       const nearby = await window.gameLiveMapDesktop.findNearbyMarkers({
         mapX,
         mapY,
-        radiusPx: alerts.radiusPx ?? 50,
+        radiusDistance: radiusCfg.radiusDistance,
+        deltaMapX: radiusCfg.deltaMapX,
+        deltaMapY: radiusCfg.deltaMapY,
         onlyActive: alerts.onlyActiveMarkers ?? true
       });
       this.updateProximityCarousel(nearby);

@@ -395,6 +395,7 @@ ipcMain.handle(
       id?: string;
       label?: string;
       distancePx?: number;
+      distanceMap?: number;
       extraCount?: number;
       borderColor?: string | null;
     }
@@ -404,13 +405,32 @@ ipcMain.handle(
 );
 ipcMain.handle(
   'map:find-nearby-markers',
-  (_event, payload: { mapX: number; mapY: number; radiusPx: number; onlyActive: boolean }) => {
+  (
+    _event,
+    payload: {
+      mapX: number;
+      mapY: number;
+      radiusDistance: number;
+      deltaMapX: number;
+      deltaMapY: number;
+      onlyActive: boolean;
+    }
+  ) => {
     return mapViewManager?.findNearbyMarkers(payload) ?? [];
   }
 );
 ipcMain.handle(
   'map:set-proximity-radius',
-  (_event, payload: { visible: boolean; radiusPx: number; activeColor?: string | null }) => {
+  (
+    _event,
+    payload: {
+      visible: boolean;
+      radiusDistance: number;
+      deltaMapX: number;
+      deltaMapY: number;
+      activeColor?: string | null;
+    }
+  ) => {
     return mapViewManager?.setProximityRadius(payload) ?? false;
   }
 );
@@ -432,7 +452,9 @@ ipcMain.handle(
       iconFileName?: string;
       anchorBottom?: boolean;
       radiusVisible?: boolean;
-      radiusPx?: number;
+      radiusDistance?: number;
+      deltaMapX?: number;
+      deltaMapY?: number;
       radiusColor?: string;
       keepIconVisible?: boolean;
     }
@@ -444,7 +466,9 @@ ipcMain.handle(
       iconDataUrl: resolveIconDataUrl(payload.iconFileName),
       anchorBottom: payload.anchorBottom,
       radiusVisible: payload.radiusVisible,
-      radiusPx: payload.radiusPx,
+      radiusDistance: payload.radiusDistance,
+      deltaMapX: payload.deltaMapX,
+      deltaMapY: payload.deltaMapY,
       radiusColor: payload.radiusColor,
       keepIconVisible: payload.keepIconVisible
     }) ?? false;
@@ -467,7 +491,9 @@ ipcMain.handle(
       iconFileName: string;
       anchorBottom?: boolean;
       radiusVisible?: boolean;
-      radiusPx?: number;
+      radiusDistance?: number;
+      deltaMapX?: number;
+      deltaMapY?: number;
       keepIconVisible?: boolean;
     }
   ) => {
@@ -477,7 +503,9 @@ ipcMain.handle(
         iconDataUrl,
         anchorBottom: payload.anchorBottom,
         radiusVisible: payload.radiusVisible,
-        radiusPx: payload.radiusPx,
+        radiusDistance: payload.radiusDistance,
+        deltaMapX: payload.deltaMapX,
+        deltaMapY: payload.deltaMapY,
         keepIconVisible: payload.keepIconVisible
       }) ?? false
     );

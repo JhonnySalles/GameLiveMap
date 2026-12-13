@@ -26,7 +26,7 @@ describe('LoggerService & GlobalErrorHandler', () => {
   });
 
   it('deve inicializar com seguranca mesmo quando SENTRY_DSN estiver vazio e registrar no buffer local', async () => {
-    await logger.initialize();
+    await logger.initialize({ sentryDsn: '' });
 
     expect(logger.sentryActive()).toBeFalse();
     logger.info('UnitTest', 'Evento informativo de teste', { mapa: 'JeanRopke' });

@@ -35,15 +35,15 @@ export class LoggerService {
   private readonly throttleMap = new Map<string, number>();
   private readonly recentErrorObjects = new WeakSet<object>();
 
-  initialize(): Promise<void> {
+  initialize(overrideEnv?: Partial<RuntimeTelemetryEnv>): Promise<void> {
     if (this.initPromise) {
       return this.initPromise;
     }
-    this.initPromise = this.performInit();
+    this.initPromise = this.performInit(overrideEnv);
     return this.initPromise;
   }
 
-  private async performInit(): Promise<void> {
+  private async performInit(overrideEnv?: Partial<RuntimeTelemetryEnv>): Promise<void> {
     if (this.initialized) {
       return;
     }
@@ -51,10 +51,11 @@ export class LoggerService {
 
     let cfg: RuntimeTelemetryEnv & { sentryEnabled?: boolean } = {
       ...GENERATED_RUNTIME_ENV,
-      release: 'gamelivemap@0.1.0'
+      release: 'gamelivemap@0.1.0',
+      ...(overrideEnv ?? {})
     };
 
-    if (typeof window !== 'undefined' && window.gameLiveMapDesktop?.getTelemetryConfig) {
+    if (!overrideEnv && typeof window !== 'undefined' && window.gameLiveMapDesktop?.getTelemetryConfig) {
       try {
         const desktopCfg = await window.gameLiveMapDesktop.getTelemetryConfig();
         if (desktopCfg) {
