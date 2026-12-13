@@ -28,6 +28,17 @@ export interface AlertConfig {
   radiusPx: number;
 }
 
+export interface ScannerConfig {
+  startHex: string;
+  endHex: string;
+  exactValue: string;
+}
+
+export interface TestCoordsConfig {
+  mapX: string;
+  mapY: string;
+}
+
 export function createDefaultAlertConfig(): AlertConfig {
   return {
     enableProximityAlerts: false,
@@ -36,24 +47,35 @@ export function createDefaultAlertConfig(): AlertConfig {
   };
 }
 
+export function createDefaultScannerConfig(): ScannerConfig {
+  return {
+    startHex: '0x00100000',
+    endHex: '0x02000000',
+    exactValue: '0'
+  };
+}
+
 export interface GameProfile {
   id: string;
   title: string;
   mapUrl: string;
   provider: string;
-  emulator: EmulatorType;
-  host: string;
-  port: number;
+  emulator?: EmulatorType;
+  host?: string;
+  port?: number;
   executablePath?: string;
-  gameId: string;
+  gameId?: string;
   gameHash?: string;
   presetId?: string;
   worldDimensions?: WorldDimensions;
   autoFitWorldBounds?: boolean;
   playerIconId: string;
+  keepIconVisible?: boolean;
   memoryConfig: MemoryConfig;
   calibration: CalibrationConfig;
   alerts: AlertConfig;
+  scannerConfig?: ScannerConfig;
+  testCoords?: TestCoordsConfig;
   updatedAt: number;
 }
 
@@ -97,9 +119,12 @@ export function createInitialProfile(): GameProfile {
     executablePath: '',
     gameId: '',
     playerIconId: 'arrow-cyan',
+    keepIconVisible: false,
     memoryConfig: createDefaultMemoryConfig(),
     calibration: createDefaultCalibrationConfig(),
     alerts: createDefaultAlertConfig(),
+    scannerConfig: createDefaultScannerConfig(),
+    testCoords: { mapX: '0', mapY: '0' },
     updatedAt: Date.now()
   };
 }

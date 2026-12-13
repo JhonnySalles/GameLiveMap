@@ -50,3 +50,11 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Environment variables & local logs
+.env
+.env.local
+.env.*.local
+!.env.example
+*.log
+/src/app/core/config/runtime-env.generated.ts

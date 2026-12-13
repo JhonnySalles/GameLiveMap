@@ -1,5 +1,6 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { Capacitor } from '@capacitor/core';
+import { LogLevel } from '../config/runtime-env.model';
 import { GameProfile } from '../models/game-profile.model';
 import { GamePresetManifest } from '../models/game-preset.model';
 import {
@@ -11,6 +12,7 @@ import {
   ScanCondition,
   ScanState
 } from '../models/telemetry.model';
+import { LoggerService } from './logger.service';
 
 export type AppPlatform = 'desktop-electron' | 'mobile-android' | 'web';
 
@@ -37,6 +39,16 @@ export interface MapEngineInfo {
   diagnostic?: string;
 }
 
+export interface DesktopTelemetryConfig {
+  sentryDsn: string;
+  sentryEnabled: boolean;
+  sentryEnvironment: string;
+  tracesSampleRate: number;
+  logLevel: LogLevel;
+  release: string;
+  logsPath: string;
+}
+
 export interface DesktopBridge {
   getInfo: () => Promise<{
     runtime: 'electron';
@@ -45,6 +57,16 @@ export interface DesktopBridge {
     node: string;
     workerActive: boolean;
   }>;
+  getTelemetryConfig?: () => Promise<DesktopTelemetryConfig>;
+  writeLog?: (payload: {
+    level: LogLevel;
+    scope: string;
+    message: string;
+    context?: Record<string, unknown>;
+    stack?: string;
+    forwardToSentry?: boolean;
+  }) => Promise<boolean>;
+  openLogsFolder?: () => Promise<string>;
   openExternalMap: (url: string) => Promise<boolean>;
   // Controles de WebContentsView do mapa
   loadMapView: (url: string) => Promise<boolean>;
@@ -74,6 +96,7 @@ export interface DesktopBridge {
   }) => Promise<boolean>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
   centerMapOnPlayer: () => Promise<boolean>;
+  setMapKeepIconVisible?: (enabled: boolean) => Promise<boolean>;
   updateMapMarker: (payload: {
     mapX: number;
     mapY: number;
@@ -83,6 +106,7 @@ export interface DesktopBridge {
     radiusVisible?: boolean;
     radiusPx?: number;
     radiusColor?: string;
+    keepIconVisible?: boolean;
   }) => Promise<boolean>;
   setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<void>;
   plotTestMarker: (payload: {
@@ -90,6 +114,7 @@ export interface DesktopBridge {
     anchorBottom?: boolean;
     radiusVisible?: boolean;
     radiusPx?: number;
+    keepIconVisible?: boolean;
   }) => Promise<boolean>;
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => void;
   onMapProximityRecheck?: (cb: () => void) => void;
@@ -130,10 +155,12 @@ declare global {
 
 @Injectable({ providedIn: 'root' })
 export class PlatformService {
+  private readonly logger = inject(LoggerService);
   readonly platform = signal<AppPlatform>(this.detectPlatform());
   readonly workerActive = signal<boolean>(false);
 
   constructor() {
+    this.logger.setSessionContext({ platform: this.platform() });
     void this.loadDesktopInfo();
   }
 
@@ -152,8 +179,11 @@ export class PlatformService {
       try {
         const info = await window.gameLiveMapDesktop.getInfo();
         this.workerActive.set(info.workerActive);
-      } catch {
+      } catch (err) {
         this.workerActive.set(false);
+        this.logger.warn('PlatformService', 'Falha ao obter informacoes do desktop bridge', {
+          error: err instanceof Error ? err.message : String(err)
+        });
       }
     }
   }
@@ -173,6 +203,7 @@ export class PlatformService {
 
 @Injectable({ providedIn: 'root' })
 export class EmulatorBridgeService {
+  private readonly logger = inject(LoggerService);
   readonly status = signal<EmulatorConnectionStatus>({
     connected: false,
     memoryValid: false,
@@ -298,11 +329,14 @@ export class EmulatorBridgeService {
             emulator: data.emulator ?? s.emulator,
             gameId: data.gameId ?? s.gameId
           }));
-        } catch {
-          // Ignora pacote malformado
+        } catch (err) {
+          this.logger.warn('WebSocket', 'Pacote JSON malformado recebido do servidor LAN', {
+            error: err instanceof Error ? err.message : String(err)
+          });
         }
       };
       ws.onerror = () => {
+        this.logger.warn('WebSocket', 'Falha de conexao WebSocket LAN', { wsUrl });
         this.status.update((s) => ({
           ...s,
           connected: false,
@@ -313,6 +347,7 @@ export class EmulatorBridgeService {
         this.remoteWsConnected.set(false);
       };
     } catch (err) {
+      this.logger.captureException(err, 'WebSocket:connect', { wsUrl });
       this.status.update((s) => ({
         ...s,
         connected: false,

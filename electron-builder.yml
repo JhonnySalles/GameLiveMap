@@ -7,8 +7,18 @@ files:
   - dist/gamelivemap/browser/**/*
   - offsets/**/*
   - package.json
-  - "!node_modules/**/*"
-  - "node_modules/ws/**/*"
+  - "!node_modules/@angular/**/*"
+  - "!node_modules/@capacitor/**/*"
+  - "!node_modules/@sentry/angular/**/*"
+  - "!node_modules/@sentry/bundler-plugins/**/*"
+  - "!node_modules/@sentry/feedback/**/*"
+  - "!node_modules/@sentry/replay-canvas/**/*"
+  - "!node_modules/@oxc-parser/**/*"
+  - "!node_modules/@oxc-project/**/*"
+  - "!node_modules/oxc-parser/**/*"
+  - "!node_modules/rxjs/**/*"
+  - "!node_modules/tslib/**/*"
+  - "!node_modules/zone.js/**/*"
 asar: true
 win:
   target:

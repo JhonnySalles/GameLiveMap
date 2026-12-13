@@ -1,10 +1,21 @@
-import { Injectable, signal } from '@angular/core';
-import { GameProfile, createDefaultAlertConfig } from '../models/game-profile.model';
+import { Injectable, inject, signal } from '@angular/core';
+import {
+  GameProfile,
+  createDefaultAlertConfig,
+  createDefaultScannerConfig
+} from '../models/game-profile.model';
+import {
+  WorldDimensions,
+  createDefaultCalibrationConfig,
+  createDefaultMemoryConfig
+} from '../models/telemetry.model';
+import { LoggerService } from './logger.service';
 
 const STORAGE_KEY = 'gamelivemap.profiles.v1';
 
 @Injectable({ providedIn: 'root' })
 export class HistoryService {
+  private readonly logger = inject(LoggerService);
   readonly profiles = signal<GameProfile[]>(this.loadFromLocalStorage());
 
   constructor() {
@@ -19,7 +30,10 @@ export class HistoryService {
       }
       const parsed = JSON.parse(raw) as GameProfile[];
       return Array.isArray(parsed) ? parsed.map((p) => this.normalizeProfile(p)) : [];
-    } catch {
+    } catch (err) {
+      this.logger.warn('HistoryService', 'Falha ao ler historico do localStorage', {
+        error: err instanceof Error ? err.message : String(err)
+      });
       return [];
     }
   }
@@ -35,8 +49,10 @@ export class HistoryService {
         this.profiles.set(normalized);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
       }
-    } catch {
-      // Fallback silencioso para localStorage
+    } catch (err) {
+      this.logger.warn('HistoryService', 'Falha ao sincronizar historico do disco desktop', {
+        error: err instanceof Error ? err.message : String(err)
+      });
     }
   }
 
@@ -44,20 +60,30 @@ export class HistoryService {
     this.profiles.set(list);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-    } catch {
-      // Ignora erro de quota
+    } catch (err) {
+      this.logger.warn('HistoryService', 'Erro de quota ao gravar historico no localStorage', {
+        error: err instanceof Error ? err.message : String(err)
+      });
     }
     if (typeof window !== 'undefined' && window.gameLiveMapDesktop?.saveProfiles) {
-      void window.gameLiveMapDesktop.saveProfiles(list);
+      void window.gameLiveMapDesktop.saveProfiles(list).catch((err) => {
+        this.logger.captureException(err, 'HistoryService:saveProfiles');
+      });
     }
   }
 
   saveProfile(profile: GameProfile): GameProfile {
-    const cleanTitle = profile.title.trim() || profile.mapUrl;
+    const cleanTitle = (profile.title ?? '').trim() || profile.mapUrl;
     const now = Date.now();
     const existingIndex = this.profiles().findIndex((p) => p.id === profile.id);
+    const cloned = this.normalizeProfile(structuredClone(profile));
+    delete cloned.emulator;
+    delete cloned.host;
+    delete cloned.port;
+    delete cloned.executablePath;
+
     const saved: GameProfile = {
-      ...structuredClone(profile),
+      ...cloned,
       title: cleanTitle,
       updatedAt: now
     };
@@ -99,19 +125,101 @@ export class HistoryService {
     return normalized.length;
   }
 
-  private normalizeProfile(profile: GameProfile): GameProfile {
-    const defaults = createDefaultAlertConfig();
-    return {
-      ...profile,
+  normalizeProfile(profile: Partial<GameProfile>): GameProfile {
+    const alertDefaults = createDefaultAlertConfig();
+    const memDefaults = createDefaultMemoryConfig();
+    const calDefaults = createDefaultCalibrationConfig();
+    const scanDefaults = createDefaultScannerConfig();
+
+    const rawWd = profile.worldDimensions;
+    let worldDimensions: WorldDimensions | undefined;
+    if (
+      rawWd &&
+      Number.isFinite(Number(rawWd.minX)) &&
+      Number.isFinite(Number(rawWd.maxX)) &&
+      Number.isFinite(Number(rawWd.minY)) &&
+      Number.isFinite(Number(rawWd.maxY))
+    ) {
+      const minX = Number(rawWd.minX);
+      const maxX = Number(rawWd.maxX);
+      const minY = Number(rawWd.minY);
+      const maxY = Number(rawWd.maxY);
+      worldDimensions = {
+        minX,
+        maxX,
+        minY,
+        maxY,
+        width: maxX - minX,
+        height: maxY - minY
+      };
+    }
+
+    const rawCal = profile.calibration;
+    const numOr = (v: unknown, fallback: number): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+    const normalized: GameProfile = {
+      id: String(profile.id || `profile-${Date.now()}`),
+      title: String(profile.title ?? ''),
+      mapUrl: String(profile.mapUrl ?? ''),
+      provider: String(profile.provider ?? ''),
+      ...(profile.emulator ? { emulator: profile.emulator } : {}),
+      ...(profile.host !== undefined ? { host: profile.host } : {}),
+      ...(typeof profile.port === 'number' && Number.isFinite(profile.port) ? { port: profile.port } : {}),
+      ...(profile.executablePath !== undefined ? { executablePath: profile.executablePath } : {}),
+      ...(profile.gameId !== undefined ? { gameId: String(profile.gameId) } : {}),
+      ...(profile.gameHash !== undefined ? { gameHash: String(profile.gameHash) } : {}),
+      ...(profile.presetId !== undefined ? { presetId: String(profile.presetId) } : {}),
+      ...(worldDimensions ? { worldDimensions } : {}),
+      ...(typeof profile.autoFitWorldBounds === 'boolean'
+        ? { autoFitWorldBounds: profile.autoFitWorldBounds }
+        : {}),
+      playerIconId: profile.playerIconId || 'arrow-cyan',
+      keepIconVisible: Boolean(profile.keepIconVisible),
+      memoryConfig: {
+        ...memDefaults,
+        ...(profile.memoryConfig ?? {}),
+        isPointer:
+          typeof profile.memoryConfig?.isPointer === 'boolean'
+            ? profile.memoryConfig.isPointer
+            : memDefaults.isPointer,
+        pollIntervalMs: numOr(profile.memoryConfig?.pollIntervalMs, memDefaults.pollIntervalMs)
+      },
+      calibration: {
+        ...calDefaults,
+        ...(rawCal ?? {}),
+        scaleX: numOr(rawCal?.scaleX, calDefaults.scaleX),
+        scaleY: numOr(rawCal?.scaleY, calDefaults.scaleY),
+        baseGameX: numOr(rawCal?.baseGameX, calDefaults.baseGameX),
+        baseGameY: numOr(rawCal?.baseGameY, calDefaults.baseGameY),
+        baseMapX: numOr(rawCal?.baseMapX, calDefaults.baseMapX),
+        baseMapY: numOr(rawCal?.baseMapY, calDefaults.baseMapY),
+        adjustOffsetX: numOr(rawCal?.adjustOffsetX, calDefaults.adjustOffsetX),
+        adjustOffsetY: numOr(rawCal?.adjustOffsetY, calDefaults.adjustOffsetY)
+      },
       alerts: {
-        enableProximityAlerts: profile.alerts?.enableProximityAlerts ?? defaults.enableProximityAlerts,
-        onlyActiveMarkers: profile.alerts?.onlyActiveMarkers ?? defaults.onlyActiveMarkers,
-        radiusPx:
-          typeof profile.alerts?.radiusPx === 'number' && Number.isFinite(profile.alerts.radiusPx)
-            ? profile.alerts.radiusPx
-            : defaults.radiusPx
-      }
+        enableProximityAlerts:
+          profile.alerts?.enableProximityAlerts ?? alertDefaults.enableProximityAlerts,
+        onlyActiveMarkers: profile.alerts?.onlyActiveMarkers ?? alertDefaults.onlyActiveMarkers,
+        radiusPx: numOr(profile.alerts?.radiusPx, alertDefaults.radiusPx)
+      },
+      scannerConfig: {
+        startHex: profile.scannerConfig?.startHex ?? scanDefaults.startHex,
+        endHex: profile.scannerConfig?.endHex ?? scanDefaults.endHex,
+        exactValue: profile.scannerConfig?.exactValue ?? scanDefaults.exactValue
+      },
+      ...(profile.testCoords
+        ? {
+            testCoords: {
+              mapX: String(profile.testCoords.mapX ?? '0'),
+              mapY: String(profile.testCoords.mapY ?? '0')
+            }
+          }
+        : {}),
+      updatedAt: numOr(profile.updatedAt, Date.now())
     };
+
+    return normalized;
   }
 }
 

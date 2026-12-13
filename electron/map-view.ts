@@ -1,5 +1,6 @@
 import { BrowserWindow, WebContentsView, session, shell } from 'electron';
 import * as path from 'path';
+import { captureMainException, logDebug, logInfo, logWarn } from './logging/logger';
 
 const TOP_BAR_HEIGHT = 48;
 
@@ -274,6 +275,12 @@ const PAGE_BRIDGE_SCRIPT = `
   let proximityRadiusPx = 50;
   let proximityActiveColor = '';
 
+  let keepIconVisibleEnabled = false;
+  let autoPanBusyUntil = 0;
+  let userMapInteractUntil = 0;
+  let isProgrammaticAutoPan = false;
+  let lastAutoPanAttempt = null;
+
   const colorNormCache = new Map();
   const spriteColorCache = new Map();
   let colorProbeCtx = null;
@@ -401,6 +408,161 @@ const PAGE_BRIDGE_SCRIPT = `
     map.__glmRecheckBound = true;
     try { map.on('zoomend', scheduleProximityRecheck); } catch (_) {}
     try { map.on('moveend', scheduleProximityRecheck); } catch (_) {}
+  }
+
+  function ensureAutoPanInteractBound(map) {
+    if (!map || map.__glmAutoPanBound || typeof map.on !== 'function') return;
+    map.__glmAutoPanBound = true;
+    try {
+      map.on('dragstart', function() {
+        userMapInteractUntil = Date.now() + 60000;
+        lastAutoPanAttempt = null;
+      });
+      map.on('dragend', function() {
+        userMapInteractUntil = Date.now() + 1200;
+        lastAutoPanAttempt = null;
+      });
+      map.on('zoomstart', function() {
+        if (!isProgrammaticAutoPan) {
+          userMapInteractUntil = Date.now() + 800;
+          lastAutoPanAttempt = null;
+        }
+      });
+      map.on('zoomend', function() {
+        if (!isProgrammaticAutoPan) {
+          userMapInteractUntil = Date.now() + 800;
+          lastAutoPanAttempt = null;
+        }
+      });
+    } catch (_) {}
+  }
+
+  function ensureMarkerVisibleIfNeeded(detected, pos, forceImmediate) {
+    if (!keepIconVisibleEnabled || !detected || !detected.map || !pos || isMarkerDragging) return;
+    const map = detected.map;
+    ensureAutoPanInteractBound(map);
+
+    const now = Date.now();
+    if (!forceImmediate && now < userMapInteractUntil) return;
+
+    let container = null;
+    let pt = null;
+    try {
+      if (detected.engine === 'leaflet') {
+        container = map.getContainer ? map.getContainer() : document.querySelector('.leaflet-container');
+        pt = map.latLngToContainerPoint([pos.mapY, pos.mapX]);
+      } else {
+        container = map.getCanvasContainer
+          ? map.getCanvasContainer()
+          : (map.getContainer ? map.getContainer() : document.querySelector('.mapboxgl-canvas-container, .maplibregl-canvas-container'));
+        pt = map.project([pos.mapX, pos.mapY]);
+      }
+    } catch (_) {
+      return;
+    }
+    if (!container || !pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+
+    const rect = container.getBoundingClientRect();
+    const w = rect.width;
+    const h = rect.height;
+    if (!(w > 120 && h > 120)) return;
+
+    const minDim = Math.min(w, h);
+    const triggerMargin = Math.max(56, Math.min(90, Math.round(minDim * 0.14)));
+    const targetMargin = Math.min(
+      Math.floor(minDim * 0.42),
+      Math.max(triggerMargin + 40, Math.min(180, Math.round(minDim * 0.28)))
+    );
+
+    // Ícone dentro da região central: não realiza nenhum scroll
+    if (
+      pt.x >= triggerMargin &&
+      pt.x <= w - triggerMargin &&
+      pt.y >= triggerMargin &&
+      pt.y <= h - triggerMargin
+    ) {
+      lastAutoPanAttempt = null;
+      return;
+    }
+
+    const farOffScreen = pt.x < -48 || pt.x > w + 48 || pt.y < -48 || pt.y > h + 48;
+    if (!forceImmediate && now < autoPanBusyUntil && !farOffScreen) {
+      return;
+    }
+
+    let dx = 0;
+    let dy = 0;
+    if (pt.x < triggerMargin) {
+      dx = pt.x - targetMargin;
+    } else if (pt.x > w - triggerMargin) {
+      dx = pt.x - (w - targetMargin);
+    }
+
+    if (pt.y < triggerMargin) {
+      dy = pt.y - targetMargin;
+    } else if (pt.y > h - triggerMargin) {
+      dy = pt.y - (h - targetMargin);
+    }
+
+    // Evita loop de pan quando o mapa já está travado no limite físico (maxBounds)
+    let currCenter = null;
+    try {
+      const c = map.getCenter();
+      if (c && Number.isFinite(Number(c.lng)) && Number.isFinite(Number(c.lat))) {
+        currCenter = { lng: Number(c.lng), lat: Number(c.lat) };
+      }
+    } catch (_) {}
+
+    if (!forceImmediate && currCenter && lastAutoPanAttempt) {
+      const centerUnchangedLng = Math.abs(currCenter.lng - lastAutoPanAttempt.lng) < 1e-6;
+      const centerUnchangedLat = Math.abs(currCenter.lat - lastAutoPanAttempt.lat) < 1e-6;
+      if (dx !== 0 && lastAutoPanAttempt.signX === Math.sign(dx) && centerUnchangedLng) {
+        dx = 0;
+      }
+      if (dy !== 0 && lastAutoPanAttempt.signY === Math.sign(dy) && centerUnchangedLat) {
+        dy = 0;
+      }
+    }
+
+    if (Math.hypot(dx, dy) < 8) return;
+
+    if (currCenter) {
+      lastAutoPanAttempt = {
+        lng: currCenter.lng,
+        lat: currCenter.lat,
+        signX: Math.sign(dx),
+        signY: Math.sign(dy)
+      };
+    }
+    autoPanBusyUntil = now + 520;
+    isProgrammaticAutoPan = true;
+    setTimeout(function() { isProgrammaticAutoPan = false; }, 500);
+
+    try {
+      if (detected.engine === 'leaflet') {
+        if (typeof map.panBy === 'function') {
+          map.panBy([Math.round(dx), Math.round(dy)], {
+            animate: true,
+            duration: 0.45,
+            easeLinearity: 0.25
+          });
+        } else if (typeof map.panTo === 'function') {
+          map.panTo([pos.mapY, pos.mapX], { animate: true, duration: 0.45 });
+        }
+      } else {
+        if (typeof map.panBy === 'function') {
+          map.panBy([Math.round(dx), Math.round(dy)], { duration: 450 });
+        } else if (
+          typeof map.easeTo === 'function' &&
+          typeof map.project === 'function' &&
+          typeof map.unproject === 'function'
+        ) {
+          const cPt = map.project(map.getCenter());
+          const nextCenter = map.unproject([cPt.x + dx, cPt.y + dy]);
+          map.easeTo({ center: nextCenter, duration: 450 });
+        }
+      }
+    } catch (_) {}
   }
 
   document.addEventListener('click', function() {
@@ -1256,6 +1418,7 @@ const PAGE_BRIDGE_SCRIPT = `
       if (typeof p.radiusVisible === 'boolean') proximityRadiusVisible = p.radiusVisible;
       if (typeof p.radiusPx === 'number' && Number.isFinite(p.radiusPx)) proximityRadiusPx = p.radiusPx;
       if (typeof p.radiusColor === 'string') proximityActiveColor = p.radiusColor;
+      if (typeof p.keepIconVisible === 'boolean') keepIconVisibleEnabled = p.keepIconVisible;
       if (isMarkerDragging) {
         lastPos = { mapX: p.mapX, mapY: p.mapY, angle: p.angle };
         return true;
@@ -1263,10 +1426,29 @@ const PAGE_BRIDGE_SCRIPT = `
       const detected = detectMapEngine();
       if (!detected) return false;
       lastPos = { mapX: p.mapX, mapY: p.mapY, angle: p.angle };
-      if (detected.engine === 'leaflet') {
-        return ensureLeafletMarker(detected.map, p);
+      const ok = detected.engine === 'leaflet'
+        ? ensureLeafletMarker(detected.map, p)
+        : ensureMapboxMarker(detected.map, p);
+      if (ok && keepIconVisibleEnabled) {
+        ensureMarkerVisibleIfNeeded(detected, lastPos, false);
       }
-      return ensureMapboxMarker(detected.map, p);
+      return ok;
+    },
+
+    setKeepIconVisible(p) {
+      const enabled = typeof p === 'object' && p !== null ? !!p.enabled : !!p;
+      keepIconVisibleEnabled = enabled;
+      if (!enabled) {
+        lastAutoPanAttempt = null;
+      }
+      const detected = detectMapEngine();
+      if (detected && detected.map) {
+        ensureAutoPanInteractBound(detected.map);
+        if (keepIconVisibleEnabled && lastPos && !isMarkerDragging) {
+          ensureMarkerVisibleIfNeeded(detected, lastPos, true);
+        }
+      }
+      return !!detected;
     },
 
     setProximityRadius(p) {
@@ -1322,6 +1504,7 @@ const PAGE_BRIDGE_SCRIPT = `
     plotAtCenter(p) {
       if (p.iconDataUrl) currentIconDataUrl = p.iconDataUrl;
       currentAnchorBottom = !!p.anchorBottom;
+      if (typeof p.keepIconVisible === 'boolean') keepIconVisibleEnabled = p.keepIconVisible;
       const detected = detectMapEngine();
       if (!detected) return false;
       const c = detected.map.getCenter();
@@ -1329,7 +1512,8 @@ const PAGE_BRIDGE_SCRIPT = `
         mapX: Number(c.lng),
         mapY: Number(c.lat),
         radiusVisible: p.radiusVisible,
-        radiusPx: p.radiusPx
+        radiusPx: p.radiusPx,
+        keepIconVisible: p.keepIconVisible
       });
     },
 
@@ -2210,6 +2394,24 @@ export class MapViewManager {
       }
     });
 
+    this.mapView.webContents.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3) {
+        logWarn('MapView', 'Falha ao carregar pagina do mapa', {
+          errorCode,
+          errorDescription,
+          url: validatedURL
+        });
+      }
+    });
+
+    this.mapView.webContents.on('render-process-gone', (_e, details) => {
+      captureMainException(
+        new Error(`MapView render-process-gone: ${details.reason}`),
+        'MapView',
+        { reason: details.reason, exitCode: details.exitCode }
+      );
+    });
+
     this.mainWindow.contentView.addChildView(this.mapView);
     this.updateBounds();
     return this.mapView;
@@ -2331,9 +2533,12 @@ export class MapViewManager {
                 return `${fn}(${args}){if(this&&typeof this.getCanvasContainer==="function"&&typeof this.project==="function")window.__glmMapboxMap=this;`;
               }
             );
-            console.log(
-              `[MapView] Fetch intercepted: url=${request?.url ?? 'unknown'} status=${responseStatusCode} hits=${hits} len=${code.length}`
-            );
+            logDebug('MapView', 'Fetch interceptado para MapLibre', {
+              url: request?.url ?? 'unknown',
+              status: responseStatusCode,
+              hits,
+              len: code.length
+            });
             await view.webContents.debugger.sendCommand('Fetch.fulfillRequest', {
               requestId,
               responseCode: responseStatusCode,
@@ -2342,11 +2547,14 @@ export class MapViewManager {
             });
             return;
           }
-          console.log(
-            `[MapView] Fetch skipped: url=${request?.url ?? 'unknown'} status=${responseStatusCode}`
-          );
+          logDebug('MapView', 'Fetch ignorado (status != 200)', {
+            url: request?.url ?? 'unknown',
+            status: responseStatusCode
+          });
         } catch (err) {
-          console.warn('[MapView] Fetch intercept error:', err);
+          logWarn('MapView', 'Erro ao interceptar Fetch CDP', {
+            error: err instanceof Error ? err.message : String(err)
+          });
         }
         await view.webContents.debugger
           .sendCommand('Fetch.continueRequest', { requestId })
@@ -2368,7 +2576,7 @@ export class MapViewManager {
       await Promise.race([setup, new Promise((r) => setTimeout(r, 2500))]);
     } catch (err) {
       this.debuggerAttached = false;
-      console.error('[MapView] Debugger hook error:', err);
+      captureMainException(err, 'MapView:debuggerHook');
     }
   }
 
@@ -2382,12 +2590,12 @@ export class MapViewManager {
     this.mapViewVisible = true;
     view.setVisible(true);
     this.updateBounds();
-    console.log('[MapView] loadURL:', trimmed);
+    logInfo('MapView', 'Carregando URL do mapa', { url: trimmed });
     // Inicia o carregamento imediatamente sem bloquear o 1º clique esperando todos os iframes/anúncios
     void view.webContents.loadURL(trimmed).catch((err) => {
       const e = err as { code?: string; errno?: number };
       if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
-        console.error('[MapView] loadURL error:', err);
+        captureMainException(err, 'MapView:loadURL', { url: trimmed });
       }
     });
     return true;
@@ -2447,7 +2655,7 @@ export class MapViewManager {
       engine: 'none',
       diagnostic: `mainUrl=${mainFrame.url}, frames=${frames.length}${lastError ? `, ${lastError}` : ''}`
     };
-    console.warn('[MapView] Engine não detectada:', fallback.diagnostic);
+    logWarn('MapView', 'Engine nao detectada', { diagnostic: fallback.diagnostic });
     return fallback;
   }
 
@@ -2489,7 +2697,9 @@ export class MapViewManager {
         .catch((err) => {
           const e = err as { code?: string; errno?: number };
           if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
-            console.warn('[MapView] Toast shell load error:', err);
+            logWarn('MapView', 'Erro ao carregar shell do toast', {
+              error: err instanceof Error ? err.message : String(err)
+            });
           }
         });
     }
@@ -2686,6 +2896,7 @@ export class MapViewManager {
     radiusVisible?: boolean;
     radiusPx?: number;
     radiusColor?: string;
+    keepIconVisible?: boolean;
   }): Promise<boolean> {
     if (!this.mapView) {
       return false;
@@ -2694,6 +2905,16 @@ export class MapViewManager {
     if (ok) {
       this.hasLastPosition = true;
     }
+    return ok === true;
+  }
+
+  async setKeepIconVisible(enabled: boolean): Promise<boolean> {
+    if (!this.mapView) {
+      return false;
+    }
+    const ok = await this.runOnPage<boolean>(
+      `window.__glmApi.setKeepIconVisible(${JSON.stringify({ enabled })})`
+    );
     return ok === true;
   }
 
@@ -2727,6 +2948,7 @@ export class MapViewManager {
     anchorBottom?: boolean;
     radiusVisible?: boolean;
     radiusPx?: number;
+    keepIconVisible?: boolean;
   }): Promise<boolean> {
     if (!this.mapView) {
       return false;
@@ -2777,7 +2999,7 @@ export class MapViewManager {
         })()`,
         true
       );
-      console.log('[MapView] DOM Summary:', JSON.stringify(summary, null, 2));
+      logDebug('MapView', 'DOM Summary para DevTools', { summary });
     } catch {
       // Ignora se ainda carregando
     }

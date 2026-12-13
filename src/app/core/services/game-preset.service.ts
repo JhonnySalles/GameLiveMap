@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { GameProfile } from '../models/game-profile.model';
 import {
   GamePresetManifest,
@@ -6,6 +6,7 @@ import {
   normalizeProviderKey
 } from '../models/game-preset.model';
 import { WorldDimensions, createDefaultMemoryConfig } from '../models/telemetry.model';
+import { LoggerService } from './logger.service';
 
 const LOCAL_PRESETS_KEY = 'gamelivemap.game_presets.v1';
 
@@ -15,6 +16,7 @@ function normalizeGameCode(id?: string): string {
 
 @Injectable({ providedIn: 'root' })
 export class GamePresetService {
+  private readonly logger = inject(LoggerService);
   readonly presets = signal<GamePresetManifest[]>([]);
 
   constructor() {
@@ -28,8 +30,10 @@ export class GamePresetService {
         const normalized = Array.isArray(list) ? list.map((p) => this.normalizeManifest(p)) : [];
         this.presets.set(normalized);
         return normalized;
-      } catch {
-        // Continua para fallback web
+      } catch (err) {
+        this.logger.warn('GamePresetService', 'Falha ao listar presets via desktop bridge; usando fallback', {
+          error: err instanceof Error ? err.message : String(err)
+        });
       }
     }
 
@@ -123,7 +127,7 @@ export class GamePresetService {
       ...(hash ? { pcsx2Uuid: existing?.hashes?.pcsx2Uuid || hash, crc32: existing?.hashes?.crc32 || hash } : {})
     };
 
-    const cleanGameId = profile.gameId.trim() || existing?.gameId || 'CUSTOM';
+    const cleanGameId = (profile.gameId ?? '').trim() || existing?.gameId || 'CUSTOM';
     return {
       schemaVersion: 1,
       id: existing?.id || profile.presetId || cleanGameId.toLowerCase(),
@@ -131,7 +135,10 @@ export class GamePresetService {
       gameId: cleanGameId,
       version: existing?.version,
       platform: existing?.platform || (profile.emulator === 'pcsx2' ? 'PS2' : undefined),
-      emulator: profile.emulator === 'none' ? (existing?.emulator ?? 'pcsx2') : profile.emulator,
+      emulator:
+        !profile.emulator || profile.emulator === 'none'
+          ? (existing?.emulator ?? 'pcsx2')
+          : profile.emulator,
       hashes,
       memoryConfig: structuredClone(profile.memoryConfig),
       worldDimensions: {
@@ -234,7 +241,10 @@ export class GamePresetService {
       }
       const parsed = JSON.parse(raw) as GamePresetManifest[];
       return Array.isArray(parsed) ? parsed.map((p) => this.normalizeManifest(p, 'user')) : [];
-    } catch {
+    } catch (err) {
+      this.logger.warn('GamePresetService', 'Falha ao carregar presets locais do localStorage', {
+        error: err instanceof Error ? err.message : String(err)
+      });
       return [];
     }
   }
@@ -242,8 +252,10 @@ export class GamePresetService {
   private saveLocalPresets(list: GamePresetManifest[]): void {
     try {
       localStorage.setItem(LOCAL_PRESETS_KEY, JSON.stringify(list));
-    } catch {
-      // Ignora erro de quota
+    } catch (err) {
+      this.logger.warn('GamePresetService', 'Falha ao salvar presets locais no localStorage', {
+        error: err instanceof Error ? err.message : String(err)
+      });
     }
   }
 }

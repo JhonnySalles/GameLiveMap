@@ -51,6 +51,28 @@
                 alinhar.
               </li>
             </ul>
+
+            <div class="help-diagnostics">
+              <div class="help-diagnostics-info">
+                <strong>Diagnóstico &amp; Rastreabilidade</strong>
+                <div class="help-diagnostics-badges">
+                  <span class="diag-pill ok">Logs locais ativos ({{ logger.recentEntriesCount() }})</span>
+                  <span class="diag-pill" [class.ok]="logger.sentryActive()">
+                    Sentry: {{ logger.sentryActive() ? 'Conectado (' + logger.environment() + ')' : 'Inativo (configure SENTRY_DSN no .env.local)' }}
+                  </span>
+                </div>
+              </div>
+              <div class="help-diagnostics-actions">
+                @if (isDesktop) {
+                  <button type="button" class="btn-secondary" (click)="openLogsFolder()">
+                    Abrir Pasta de Logs
+                  </button>
+                }
+                <button type="button" class="btn-secondary" (click)="exportLogs()">
+                  Exportar Log da Sessão
+                </button>
+              </div>
+            </div>
           </section>
         }
 

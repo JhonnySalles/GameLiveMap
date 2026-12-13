@@ -17,6 +17,7 @@ import {
   CalibrationConfig,
   EmulatorType,
   MapGeoBounds,
+  MemoryConfig,
   ScanCondition,
   WorldDimensions,
   computeCalibrationFromBounds,
@@ -25,6 +26,7 @@ import {
 } from '../../core/models/telemetry.model';
 import { GamePresetService } from '../../core/services/game-preset.service';
 import { HistoryService } from '../../core/services/history.service';
+import { LoggerService } from '../../core/services/logger.service';
 import {
   EmulatorBridgeService,
   MapEngineInfo,
@@ -49,6 +51,7 @@ const FALLBACK_ALERT_COLOR = '#facc15';
 export class MapHubComponent implements OnDestroy {
   private readonly historyService = inject(HistoryService);
   private readonly platformService = inject(PlatformService);
+  private readonly logger = inject(LoggerService);
   readonly presetService = inject(GamePresetService);
   readonly bridge = inject(EmulatorBridgeService);
 
@@ -93,6 +96,7 @@ export class MapHubComponent implements OnDestroy {
   private carouselActiveId: string | null = null;
   private pendingPillItem: NearbyMapMarker | null = null;
   private proximityBannerDismissed = false;
+  private preserveRestoredTestCoords = false;
 
   // Campos auxiliares do Scanner de Memória (item 1.5)
   readonly scanExactValue = signal<string>('0');
@@ -146,7 +150,9 @@ export class MapHubComponent implements OnDestroy {
     effect(() => {
       const pos = this.projectedPosition();
       const icon = this.getSelectedIconOption();
-      const alerts = this.activeProfile().alerts;
+      const profile = this.activeProfile();
+      const alerts = profile.alerts;
+      const keepIconVisible = !!profile.keepIconVisible;
       if (pos && window.gameLiveMapDesktop?.updateMapMarker) {
         untracked(() => {
           this.lastPlottedMapPos.set({ mapX: pos.mapX, mapY: pos.mapY });
@@ -161,7 +167,8 @@ export class MapHubComponent implements OnDestroy {
           iconFileName: icon.fileName,
           anchorBottom: icon.anchorBottom,
           radiusVisible: !!alerts?.enableProximityAlerts,
-          radiusPx: alerts?.radiusPx ?? 50
+          radiusPx: alerts?.radiusPx ?? 50,
+          keepIconVisible
         });
       }
       if (pos && this.isDesktop && untracked(() => this.mapLoaded()) && alerts?.enableProximityAlerts) {
@@ -202,14 +209,7 @@ export class MapHubComponent implements OnDestroy {
       });
 
       window.gameLiveMapDesktop.onMapEngineInfo?.((info) => {
-        this.mapEngineInfo.set(info);
-        if (info.center) {
-          this.testCoordX.set(info.center.mapX.toFixed(2));
-          this.testCoordY.set(info.center.mapY.toFixed(2));
-        }
-        if (info.detected && info.mapBounds) {
-          this.tryAutoFitCalibration(info.mapBounds, false);
-        }
+        this.applyDetectedMapEngineInfo(info);
       });
 
       window.gameLiveMapDesktop.onMapProximityRecheck?.(() => {
@@ -333,9 +333,10 @@ export class MapHubComponent implements OnDestroy {
   }
 
   async selectOpenWindow(proc: OpenWindowProcess): Promise<void> {
+    const currEmu = this.activeProfile().emulator;
     const emulator: EmulatorType =
       proc.detectedEmulator ??
-      (this.activeProfile().emulator === 'none' ? 'pcsx2' : this.activeProfile().emulator);
+      (!currEmu || currEmu === 'none' ? 'pcsx2' : currEmu);
     const defaultPort = emulator === 'pcsx2' ? 28011 : 55355;
 
     this.activeProfile.update((p) => ({
@@ -373,12 +374,13 @@ export class MapHubComponent implements OnDestroy {
     }
   }
 
-  async loadMap(): Promise<void> {
+  async loadMap(opts?: { preserveTestCoords?: boolean }): Promise<void> {
     const url = this.activeProfile().mapUrl.trim();
     if (!url) {
       this.notify('Informe a URL de um mapa antes de carregar.');
       return;
     }
+    this.preserveRestoredTestCoords = Boolean(opts?.preserveTestCoords);
     this.mapLoaded.set(true);
     this.hasPlottedMarker.set(false);
     this.lastPlottedMapPos.set(null);
@@ -436,7 +438,7 @@ export class MapHubComponent implements OnDestroy {
       this.activeProfile.update((p) => ({ ...p, executablePath: chosen }));
       const check = await window.gameLiveMapDesktop.checkEmulatorConfig(
         chosen,
-        this.activeProfile().emulator
+        this.activeProfile().emulator ?? 'pcsx2'
       );
       if (check.warning) {
         this.notify(check.warning);
@@ -462,11 +464,26 @@ export class MapHubComponent implements OnDestroy {
 
   async connectAndValidateEmulator(): Promise<void> {
     const p = this.activeProfile();
-    if (p.emulator === 'none') {
+    const emu: EmulatorType = p.emulator ?? 'pcsx2';
+    if (emu === 'none') {
       this.notify('Selecione PCSX2 ou RetroArch.');
       return;
     }
-    const status = await this.bridge.connectDesktop(p.emulator, p.host, Number(p.port));
+    const host = p.host || '127.0.0.1';
+    const port = Number(p.port || (emu === 'pcsx2' ? 28011 : 55355));
+    const status = await this.bridge.connectDesktop(emu, host, port);
+    this.logger.setSessionContext({
+      emulator: emu,
+      gameId: status.gameId ?? p.gameId ?? ''
+    });
+    if (status.warning && !status.connected) {
+      this.logger.warn('Emulator', 'Aviso ao conectar emulador', {
+        emulator: emu,
+        host,
+        port,
+        warning: status.warning
+      });
+    }
     if (status.gameId || status.gameHash || status.gameTitle) {
       this.activeProfile.update((curr) => ({
         ...curr,
@@ -496,7 +513,7 @@ export class MapHubComponent implements OnDestroy {
         );
       } else {
         this.notify(
-          `Vínculo validado (${p.emulator.toUpperCase()}${status.gameId ? ' • ' + status.gameId : ''}${
+          `Vínculo validado (${emu.toUpperCase()}${status.gameId ? ' • ' + status.gameId : ''}${
             status.gameHash ? ' • Hash ' + status.gameHash : ''
           }).`
         );
@@ -681,18 +698,142 @@ export class MapHubComponent implements OnDestroy {
     this.notify(`Escala calibrada pelos 2 pontos: Escala X=${solved.scaleX}, Escala Y=${solved.scaleY}`);
   }
 
+  updateProfileTextField(
+    field: 'title' | 'mapUrl' | 'host' | 'gameId' | 'gameHash',
+    value: string
+  ): void {
+    this.activeProfile.update((p) => ({
+      ...p,
+      [field]: value ?? ''
+    }));
+  }
+
+  updateEmulatorPort(rawPort: number | string): void {
+    const parsed = Number(rawPort);
+    if (!Number.isFinite(parsed)) {
+      return;
+    }
+    this.activeProfile.update((p) => ({
+      ...p,
+      port: Math.max(0, Math.round(parsed))
+    }));
+  }
+
+  updateMemoryConfigField<K extends keyof MemoryConfig>(field: K, value: MemoryConfig[K]): void {
+    this.activeProfile.update((p) => ({
+      ...p,
+      memoryConfig: {
+        ...p.memoryConfig,
+        [field]: value
+      }
+    }));
+  }
+
+  updateMemoryPollInterval(rawValue: number | string): void {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) {
+      return;
+    }
+    this.activeProfile.update((p) => ({
+      ...p,
+      memoryConfig: {
+        ...p.memoryConfig,
+        pollIntervalMs: Math.max(40, Math.round(parsed))
+      }
+    }));
+  }
+
+  updateKeepIconVisible(enabled: boolean): void {
+    const flag = !!enabled;
+    this.activeProfile.update((p) => ({
+      ...p,
+      keepIconVisible: flag
+    }));
+    if (this.isDesktop && window.gameLiveMapDesktop?.setMapKeepIconVisible) {
+      void window.gameLiveMapDesktop.setMapKeepIconVisible(flag);
+    }
+  }
+
+  private buildHistorySnapshot(): GameProfile {
+    const curr = structuredClone(this.activeProfile());
+    const resolvedPresetId = this.selectedPresetId() || curr.presetId;
+    return {
+      ...curr,
+      presetId: resolvedPresetId || undefined,
+      keepIconVisible: Boolean(curr.keepIconVisible),
+      scannerConfig: {
+        startHex: this.scanStartHex(),
+        endHex: this.scanEndHex(),
+        exactValue: this.scanExactValue()
+      },
+      testCoords: {
+        mapX: String(this.testCoordX() ?? '0'),
+        mapY: String(this.testCoordY() ?? '0')
+      }
+    };
+  }
+
   saveCurrentToHistory(asNew = false): void {
+    const currentSession = this.activeProfile();
+    const snapshot = this.buildHistorySnapshot();
     const saved = asNew
-      ? this.historyService.saveAsNew(this.activeProfile())
-      : this.historyService.saveProfile(this.activeProfile());
-    this.activeProfile.set(structuredClone(saved));
+      ? this.historyService.saveAsNew(snapshot)
+      : this.historyService.saveProfile(snapshot);
+
+    this.activeProfile.set({
+      ...structuredClone(saved),
+      emulator: currentSession.emulator ?? 'pcsx2',
+      host: currentSession.host ?? '127.0.0.1',
+      port: currentSession.port ?? 28011,
+      executablePath: currentSession.executablePath ?? ''
+    });
     this.notify(`Perfil salvo no histórico: "${saved.title}"`);
   }
 
   loadFromHistory(item: GameProfile): void {
-    this.activeProfile.set(structuredClone(item));
-    void this.loadMap();
-    this.notify(`Perfil restaurado: "${item.title}"`);
+    const currentSession = this.activeProfile();
+    const normalized = this.historyService.normalizeProfile(structuredClone(item));
+    const emulatorConnected = this.bridge.status().connected;
+
+    const nextProfile: GameProfile = {
+      ...normalized,
+      emulator: currentSession.emulator ?? 'pcsx2',
+      host: currentSession.host ?? '127.0.0.1',
+      port: currentSession.port ?? 28011,
+      executablePath: currentSession.executablePath ?? '',
+      gameId:
+        emulatorConnected && currentSession.gameId
+          ? currentSession.gameId
+          : (normalized.gameId ?? currentSession.gameId ?? ''),
+      gameHash:
+        emulatorConnected && currentSession.gameHash
+          ? currentSession.gameHash
+          : (normalized.gameHash ?? currentSession.gameHash)
+    };
+
+    this.activeProfile.set(nextProfile);
+    this.selectedPresetId.set(nextProfile.presetId ?? '');
+
+    if (nextProfile.scannerConfig) {
+      this.scanStartHex.set(nextProfile.scannerConfig.startHex);
+      this.scanEndHex.set(nextProfile.scannerConfig.endHex);
+      this.scanExactValue.set(nextProfile.scannerConfig.exactValue);
+    }
+
+    let preserveTestCoords = false;
+    if (nextProfile.testCoords) {
+      this.testCoordX.set(nextProfile.testCoords.mapX);
+      this.testCoordY.set(nextProfile.testCoords.mapY);
+      preserveTestCoords =
+        nextProfile.testCoords.mapX !== '0' || nextProfile.testCoords.mapY !== '0';
+    }
+
+    if (this.bridge.pollingActive()) {
+      void this.bridge.startPolling(nextProfile.memoryConfig);
+    }
+
+    void this.loadMap({ preserveTestCoords });
+    this.notify(`Perfil restaurado: "${nextProfile.title}"`);
   }
 
   deleteFromHistory(id: string): void {
@@ -722,6 +863,10 @@ export class MapHubComponent implements OnDestroy {
         const count = this.historyService.importJson(String(reader.result ?? '[]'));
         this.notify(`${count} perfil(is) importado(s) para o histórico.`);
       } catch (err) {
+        this.logger.warn('HistoryImport', 'Falha ao importar arquivo JSON de historico', {
+          fileName: file.name,
+          error: err instanceof Error ? err.message : String(err)
+        });
         this.notify(err instanceof Error ? err.message : 'Falha ao importar JSON.');
       }
     };
@@ -752,19 +897,67 @@ export class MapHubComponent implements OnDestroy {
     await window.gameLiveMapDesktop.openMapDevTools();
   }
 
+  private applyDetectedMapEngineInfo(info: MapEngineInfo): void {
+    this.mapEngineInfo.set(info);
+    this.logger.setSessionContext({
+      mapEngine: info.engine,
+      gameId: this.activeProfile().gameId ?? '',
+      presetId: this.selectedPresetId() || this.activeProfile().presetId || ''
+    });
+    if (info.center && !this.preserveRestoredTestCoords) {
+      this.testCoordX.set(info.center.mapX.toFixed(2));
+      this.testCoordY.set(info.center.mapY.toFixed(2));
+    }
+    if (!info.detected) {
+      return;
+    }
+    if (info.mapBounds) {
+      this.tryAutoFitCalibration(info.mapBounds, false);
+    }
+    this.syncRestoredProfileStateToMap();
+  }
+
+  private syncRestoredProfileStateToMap(): void {
+    if (!this.isDesktop || !window.gameLiveMapDesktop) {
+      return;
+    }
+    const profile = this.activeProfile();
+    const icon = this.getSelectedIconOption();
+    void window.gameLiveMapDesktop.setMapIcon({
+      iconFileName: icon.fileName,
+      anchorBottom: icon.anchorBottom
+    });
+    if (window.gameLiveMapDesktop.setMapKeepIconVisible) {
+      void window.gameLiveMapDesktop.setMapKeepIconVisible(!!profile.keepIconVisible);
+    }
+    const pos = this.projectedPosition();
+    if (pos) {
+      this.lastPlottedMapPos.set({ mapX: pos.mapX, mapY: pos.mapY });
+      this.hasPlottedMarker.set(true);
+      void window.gameLiveMapDesktop.updateMapMarker({
+        mapX: pos.mapX,
+        mapY: pos.mapY,
+        angle: pos.angle,
+        iconFileName: icon.fileName,
+        anchorBottom: icon.anchorBottom,
+        radiusVisible: !!profile.alerts?.enableProximityAlerts,
+        radiusPx: profile.alerts?.radiusPx ?? 50,
+        keepIconVisible: !!profile.keepIconVisible
+      });
+      if (profile.alerts?.enableProximityAlerts) {
+        void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY, true);
+      }
+    } else {
+      this.syncProximityRadiusOverlay(null);
+    }
+  }
+
   async refreshMapEngine(): Promise<void> {
     if (!window.gameLiveMapDesktop?.getMapEngineInfo) {
       return;
     }
     const info = await window.gameLiveMapDesktop.getMapEngineInfo();
-    this.mapEngineInfo.set(info);
-    if (info.center) {
-      this.testCoordX.set(info.center.mapX.toFixed(2));
-      this.testCoordY.set(info.center.mapY.toFixed(2));
-    }
-    if (info.detected && info.mapBounds) {
-      this.tryAutoFitCalibration(info.mapBounds, false);
-    }
+    this.applyDetectedMapEngineInfo(info);
     this.notify(
       info.detected
         ? `API do mapa detectada: ${info.engine.toUpperCase()}.`
@@ -804,7 +997,7 @@ export class MapHubComponent implements OnDestroy {
       ((Boolean(curr.presetId) && curr.presetId !== preset.id) ||
         (Boolean(curr.gameId) &&
           Boolean(preset.gameId) &&
-          curr.gameId.toLowerCase() !== preset.gameId.toLowerCase()) ||
+          (curr.gameId ?? '').toLowerCase() !== preset.gameId.toLowerCase()) ||
         currNorm.includes('mapgenie.io/') ||
         currNorm.includes('jeanropke.github.io/'));
     const nextUrl =
@@ -1061,6 +1254,10 @@ export class MapHubComponent implements OnDestroy {
         `Preset "${imported.title}" (${imported.gameId}${hashLabel ? ' • Hash ' + hashLabel : ''}) importado e aplicado!`
       );
     } catch (err) {
+      this.logger.warn('PresetImport', 'Falha ao importar arquivo JSON por upload/drop', {
+        fileName: file.name,
+        error: err instanceof Error ? err.message : String(err)
+      });
       this.notify(err instanceof Error ? err.message : 'Falha ao importar arquivo JSON.');
     }
   }
@@ -1087,7 +1284,8 @@ export class MapHubComponent implements OnDestroy {
       iconFileName: icon.fileName,
       anchorBottom: icon.anchorBottom,
       radiusVisible: !!alerts?.enableProximityAlerts,
-      radiusPx: alerts?.radiusPx ?? 50
+      radiusPx: alerts?.radiusPx ?? 50,
+      keepIconVisible: !!this.activeProfile().keepIconVisible
     });
     if (!ok) {
       await this.refreshMapEngine();
@@ -1117,7 +1315,8 @@ export class MapHubComponent implements OnDestroy {
       iconFileName: icon.fileName,
       anchorBottom: icon.anchorBottom,
       radiusVisible: !!alerts?.enableProximityAlerts,
-      radiusPx: alerts?.radiusPx ?? 50
+      radiusPx: alerts?.radiusPx ?? 50,
+      keepIconVisible: !!this.activeProfile().keepIconVisible
     });
     if (!ok) {
       await this.refreshMapEngine();

@@ -2,6 +2,16 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   getInfo: () => ipcRenderer.invoke('app:get-info'),
+  getTelemetryConfig: () => ipcRenderer.invoke('telemetry:get-config'),
+  writeLog: (payload: {
+    level: 'error' | 'warn' | 'info' | 'verbose' | 'debug';
+    scope: string;
+    message: string;
+    context?: Record<string, unknown>;
+    stack?: string;
+    forwardToSentry?: boolean;
+  }) => ipcRenderer.invoke('logs:write', payload),
+  openLogsFolder: () => ipcRenderer.invoke('logs:open-folder'),
   openExternalMap: (url: string) => ipcRenderer.invoke('map:open-external', url),
   loadMapView: (url: string) => ipcRenderer.invoke('map:load-view', url),
   setMapVisible: (visible: boolean) => ipcRenderer.invoke('map:set-visible', visible),
@@ -25,6 +35,8 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     ipcRenderer.invoke('map:set-proximity-radius', payload),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
+  setMapKeepIconVisible: (enabled: boolean) =>
+    ipcRenderer.invoke('map:set-keep-icon-visible', enabled),
   updateMapMarker: (payload: {
     mapX: number;
     mapY: number;
@@ -34,6 +46,7 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     radiusVisible?: boolean;
     radiusPx?: number;
     radiusColor?: string;
+    keepIconVisible?: boolean;
   }) => ipcRenderer.invoke('map:update-marker', payload),
   setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) =>
     ipcRenderer.invoke('map:set-icon', payload),
@@ -42,6 +55,7 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     anchorBottom?: boolean;
     radiusVisible?: boolean;
     radiusPx?: number;
+    keepIconVisible?: boolean;
   }) => ipcRenderer.invoke('map:plot-test-marker', payload),
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => {
     ipcRenderer.on('map:marker-dragged', (_event, data) => cb(data));

@@ -197,9 +197,15 @@
                     <strong class="truncate">{{ item.title }}</strong>
                     <span class="hint truncate">{{ item.mapUrl }}</span>
                     <div class="home-history-badges">
-                      <span class="badge-tag">{{ item.emulator.toUpperCase() }}</span>
+                      <span class="badge-tag">{{ item.provider || (item.emulator ? item.emulator.toUpperCase() : 'MAPA') }}</span>
                       @if (item.gameId) {
                         <span class="badge-tag muted-tag">{{ item.gameId }}</span>
+                      }
+                      @if (item.keepIconVisible) {
+                        <span class="badge-tag muted-tag">Auto-Scroll</span>
+                      }
+                      @if (item.alerts.enableProximityAlerts) {
+                        <span class="badge-tag muted-tag">Alerta {{ item.alerts.radiusPx }}px</span>
                       }
                     </div>
                   </div>
@@ -257,13 +263,19 @@
             <label>Título para o Histórico</label>
             <input
               type="text"
-              [(ngModel)]="activeProfile().title"
+              [ngModel]="activeProfile().title"
+              (ngModelChange)="updateProfileTextField('title', $event)"
               placeholder="Ex: Meu Jogo - Mapa"
             />
 
             <label>Link do Mapa (MapGenie / JeanRopke)</label>
             <div class="row">
-              <input type="url" [(ngModel)]="activeProfile().mapUrl" placeholder="https://..." />
+              <input
+                type="url"
+                [ngModel]="activeProfile().mapUrl"
+                (ngModelChange)="updateProfileTextField('mapUrl', $event)"
+                placeholder="https://..."
+              />
               <button type="button" class="btn-primary" (click)="loadMap()">Abrir</button>
             </div>
 
@@ -304,7 +316,10 @@
                 <div class="history-item">
                   <div class="history-info" (click)="loadFromHistory(item)">
                     <strong>{{ item.title }}</strong>
-                    <span class="hint">{{ item.emulator.toUpperCase() }} • {{ item.gameId || 'Sem ID' }}</span>
+                    <span class="hint">
+                      {{ item.provider || (item.emulator ? item.emulator.toUpperCase() : 'Mapa') }} •
+                      {{ item.gameId || item.presetId || 'Configuração Completa' }}
+                    </span>
                   </div>
                   <button type="button" class="btn-danger" (click)="deleteFromHistory(item.id)">
                     X
@@ -324,14 +339,24 @@
         @if (isDesktop) {
           <div class="row">
             <select
-              [ngModel]="activeProfile().emulator"
+              [ngModel]="activeProfile().emulator ?? 'pcsx2'"
               (ngModelChange)="onEmulatorChange($event)"
             >
               <option value="pcsx2">PCSX2 (PINE TCP)</option>
               <option value="retroarch">RetroArch (UDP)</option>
             </select>
-            <input type="text" [(ngModel)]="activeProfile().host" placeholder="127.0.0.1" />
-            <input type="number" [(ngModel)]="activeProfile().port" class="w-port" />
+            <input
+              type="text"
+              [ngModel]="activeProfile().host ?? '127.0.0.1'"
+              (ngModelChange)="updateProfileTextField('host', $event)"
+              placeholder="127.0.0.1"
+            />
+            <input
+              type="number"
+              [ngModel]="activeProfile().port ?? 28011"
+              (ngModelChange)="updateEmulatorPort($event)"
+              class="w-port"
+            />
           </div>
 
           <div class="preset-grid">
@@ -392,7 +417,8 @@
               <label>Código do Jogo (Game ID)</label>
               <input
                 type="text"
-                [(ngModel)]="activeProfile().gameId"
+                [ngModel]="activeProfile().gameId ?? ''"
+                (ngModelChange)="updateProfileTextField('gameId', $event)"
                 placeholder="Ex: SLUS-20062"
               />
             </div>
@@ -400,7 +426,8 @@
               <label>Hash / UUID do Jogo</label>
               <input
                 type="text"
-                [(ngModel)]="activeProfile().gameHash"
+                [ngModel]="activeProfile().gameHash ?? ''"
+                (ngModelChange)="updateProfileTextField('gameHash', $event)"
                 placeholder="Ex: 5e115fb6"
               />
             </div>
@@ -485,7 +512,10 @@
         <div class="grid-2 mt-sm">
           <div>
             <label>Módulo / Script do Jogo</label>
-            <select [(ngModel)]="activeProfile().memoryConfig.resolverType">
+            <select
+              [ngModel]="activeProfile().memoryConfig.resolverType"
+              (ngModelChange)="updateMemoryConfigField('resolverType', $event)"
+            >
               <option value="generic">Genérico (Ponteiro / Direto)</option>
               <option value="gta3-renderware">GTA III (RenderWare Inline)</option>
               <option value="gtavc-renderware">GTA Vice City (RenderWare Inline)</option>
@@ -496,7 +526,10 @@
           </div>
           <div>
             <label>Tipo de Leitura</label>
-            <select [(ngModel)]="activeProfile().memoryConfig.isPointer">
+            <select
+              [ngModel]="activeProfile().memoryConfig.isPointer"
+              (ngModelChange)="updateMemoryConfigField('isPointer', $event)"
+            >
               <option [ngValue]="true">Ponteiro Estático</option>
               <option [ngValue]="false">Endereço Direto</option>
             </select>
@@ -506,13 +539,18 @@
         <div class="grid-2">
           <div>
             <label>Base / Ponteiro (Hex)</label>
-            <input type="text" [(ngModel)]="activeProfile().memoryConfig.addressHex" />
+            <input
+              type="text"
+              [ngModel]="activeProfile().memoryConfig.addressHex"
+              (ngModelChange)="updateMemoryConfigField('addressHex', $event)"
+            />
           </div>
           <div>
             <label>Off Matriz 2º Nível (ex: 0x14)</label>
             <input
               type="text"
-              [(ngModel)]="activeProfile().memoryConfig.matrixPointerOffset"
+              [ngModel]="activeProfile().memoryConfig.matrixPointerOffset ?? ''"
+              (ngModelChange)="updateMemoryConfigField('matrixPointerOffset', $event)"
               placeholder="Opcional (0x14 no GTA SA)"
             />
           </div>
@@ -521,19 +559,35 @@
         <div class="grid-4">
           <div>
             <label>Off X</label>
-            <input type="text" [(ngModel)]="activeProfile().memoryConfig.offsetX" />
+            <input
+              type="text"
+              [ngModel]="activeProfile().memoryConfig.offsetX"
+              (ngModelChange)="updateMemoryConfigField('offsetX', $event)"
+            />
           </div>
           <div>
             <label>Off Y</label>
-            <input type="text" [(ngModel)]="activeProfile().memoryConfig.offsetY" />
+            <input
+              type="text"
+              [ngModel]="activeProfile().memoryConfig.offsetY"
+              (ngModelChange)="updateMemoryConfigField('offsetY', $event)"
+            />
           </div>
           <div>
             <label>Off Z</label>
-            <input type="text" [(ngModel)]="activeProfile().memoryConfig.offsetZ" />
+            <input
+              type="text"
+              [ngModel]="activeProfile().memoryConfig.offsetZ"
+              (ngModelChange)="updateMemoryConfigField('offsetZ', $event)"
+            />
           </div>
           <div>
             <label>Poll (ms)</label>
-            <input type="number" [(ngModel)]="activeProfile().memoryConfig.pollIntervalMs" />
+            <input
+              type="number"
+              [ngModel]="activeProfile().memoryConfig.pollIntervalMs"
+              (ngModelChange)="updateMemoryPollInterval($event)"
+            />
           </div>
         </div>
 
@@ -675,6 +729,18 @@
             </button>
           }
         </div>
+
+        <label class="checkbox-row mt-sm">
+          <input
+            type="checkbox"
+            [ngModel]="activeProfile().keepIconVisible ?? false"
+            (ngModelChange)="updateKeepIconVisible($event)"
+          />
+          <span>Manter ícone visível na tela</span>
+        </label>
+        <span class="hint">
+          Realiza scroll suave automático quando o ícone se aproxima da borda ou sai da área visível.
+        </span>
 
         <div class="scanner-box">
           <div class="row window-picker-head">
