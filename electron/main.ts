@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
 import { execFile, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -18,11 +18,32 @@ import { MapViewManager } from './map-view';
 let mainWindow: BrowserWindow | null = null;
 let mapViewManager: MapViewManager | null = null;
 let emulatorWorker: Worker | null = null;
+let systemTray: Tray | null = null;
 let workerShuttingDown = false;
+let trayStatusLabel = 'Emulador desconectado';
 
 const isDev = process.argv.includes('--dev');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.gamelivemap.app');
+}
 initMainObservability(isDev);
 const pendingWorkerCalls = new Map<string, (value: unknown) => void>();
+
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '..', 'dist', 'gamelivemap', 'browser', 'assets', 'app-icon.ico'),
+    path.join(__dirname, '..', 'public', 'assets', 'app-icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+    path.join(__dirname, '..', 'dist', 'gamelivemap', 'browser', 'assets', 'app-icon.png'),
+    path.join(__dirname, '..', 'public', 'assets', 'app-icon.png')
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      return filePath;
+    }
+  }
+  return undefined;
+}
 
 function callWorker(action: string, payload?: unknown): Promise<unknown> {
   return new Promise((resolve) => {
@@ -59,6 +80,17 @@ function startEmulatorWorker(): void {
       return;
     }
 
+    if (msg.type === 'emulator:status' && msg.payload && typeof msg.payload === 'object') {
+      const st = msg.payload as { connected?: boolean; emulator?: string; gameId?: string };
+      if (st.connected) {
+        const emu = (st.emulator || '').toUpperCase();
+        trayStatusLabel = `Conectado (${[emu, st.gameId].filter(Boolean).join(' • ') || 'Ativo'})`;
+      } else {
+        trayStatusLabel = 'Emulador desconectado';
+      }
+      refreshTrayMenu();
+    }
+
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('worker:event', msg);
     }
@@ -75,7 +107,116 @@ function startEmulatorWorker(): void {
   });
 }
 
+function showAndFocusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  mainWindow.focus();
+  mapViewManager?.updateBounds();
+  refreshTrayMenu();
+}
+
+function hideMainWindowToTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  mainWindow.hide();
+  refreshTrayMenu();
+}
+
+function destroySystemTray(): void {
+  if (systemTray) {
+    systemTray.destroy();
+    systemTray = null;
+  }
+}
+
+function quitApplication(): void {
+  workerShuttingDown = true;
+  destroySystemTray();
+  app.quit();
+}
+
+function refreshTrayMenu(): void {
+  if (!systemTray) {
+    return;
+  }
+  const isVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: `GameLiveMap • ${trayStatusLabel}`,
+      enabled: false
+    },
+    { type: 'separator' },
+    {
+      label: 'Mostrar GameLiveMap',
+      enabled: !isVisible || Boolean(mainWindow?.isMinimized()),
+      click: () => showAndFocusMainWindow()
+    },
+    {
+      label: 'Ocultar na Bandeja',
+      enabled: isVisible,
+      click: () => hideMainWindowToTray()
+    },
+    { type: 'separator' },
+    {
+      label: 'Abrir Pasta de Presets (.json)',
+      click: () => {
+        void shell.openPath(getUserPresetsDir());
+      }
+    },
+    {
+      label: 'Abrir Pasta de Logs',
+      click: () => {
+        const dir = getLogsDirectoryPath();
+        if (dir) {
+          void shell.openPath(dir);
+        }
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Sair',
+      click: () => quitApplication()
+    }
+  ]);
+  systemTray.setToolTip(`GameLiveMap — ${trayStatusLabel}`);
+  systemTray.setContextMenu(contextMenu);
+}
+
+function createSystemTray(): void {
+  if (systemTray) {
+    return;
+  }
+  const iconPath = resolveAppIconPath();
+  if (!iconPath) {
+    logWarn('Tray', 'Arquivo de icone nao encontrado para inicializar a bandeja do sistema');
+    return;
+  }
+  try {
+    let trayIcon = nativeImage.createFromPath(iconPath);
+    if (!iconPath.toLowerCase().endsWith('.ico') && !trayIcon.isEmpty()) {
+      trayIcon = trayIcon.resize({ width: 16, height: 16, quality: 'best' });
+    }
+    systemTray = new Tray(trayIcon);
+    systemTray.on('click', () => showAndFocusMainWindow());
+    systemTray.on('double-click', () => showAndFocusMainWindow());
+    refreshTrayMenu();
+    logInfo('Tray', 'Icone na bandeja do sistema inicializado', { iconPath });
+  } catch (err) {
+    captureMainException(err, 'Tray:init', { iconPath });
+  }
+}
+
 function createWindow(): void {
+  const iconPath = resolveAppIconPath();
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 880,
@@ -83,6 +224,7 @@ function createWindow(): void {
     minHeight: 640,
     backgroundColor: '#0b0f17',
     title: 'GameLiveMap',
+    icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -131,10 +273,16 @@ function createWindow(): void {
     void mainWindow.loadFile(indexPath);
   }
 
+  mainWindow.on('show', () => refreshTrayMenu());
+  mainWindow.on('hide', () => refreshTrayMenu());
+  mainWindow.on('minimize', () => refreshTrayMenu());
+  mainWindow.on('restore', () => refreshTrayMenu());
+
   mainWindow.on('closed', () => {
     mapViewManager?.destroy();
     mapViewManager = null;
     mainWindow = null;
+    refreshTrayMenu();
   });
 }
 
@@ -597,6 +745,7 @@ app.whenReady().then(() => {
   getUserPresetsDir();
   startEmulatorWorker();
   createWindow();
+  createSystemTray();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -605,8 +754,14 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  workerShuttingDown = true;
+  destroySystemTray();
+});
+
 app.on('window-all-closed', () => {
   workerShuttingDown = true;
+  destroySystemTray();
   if (emulatorWorker) {
     emulatorWorker.postMessage({ action: 'cancel-scan' });
     emulatorWorker.postMessage({ action: 'stop-polling' });

@@ -36,6 +36,14 @@
   flex-shrink: 0;
 }
 
+.brand-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  display: block;
+}
+
 .brand-name {
   font-weight: 700;
   font-size: 0.98rem;
@@ -166,12 +174,28 @@
   flex-wrap: wrap;
 }
 
+.home-brand-group {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.home-brand-logo {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
 .home-header-text {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
   min-width: 0;
-  flex: 1 1 320px;
+  flex: 1;
 
   h1 {
     margin: 0;

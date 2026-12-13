@@ -1,28 +1,69 @@
-# GameLiveMap
+# <img src="public/assets/app-icon.png" alt="Logo GameLiveMap" width="38" align="absmiddle" /> GameLiveMap
 
-Aplicação multiplataforma **100% TypeScript** para exibir mapas interativos de jogos (**MapGenie** e **JeanRopke**) e acompanhar a posição e orientação do jogador em tempo real diretamente sobre o mapa via leitura passiva de memória de emuladores (**PCSX2** e **RetroArch**).
+## Resumo do Projeto e Como Funciona
 
-> **Seguro para RetroAchievements:** toda a leitura de RAM ocorre de forma passiva pela rede local (`PINE TCP` no PCSX2 ou `UDP` no RetroArch), sem modificar ISOs, binários do emulador ou bytes em memória.
+O **GameLiveMap** é uma aplicação multiplataforma **100% TypeScript** (Desktop Windows `.exe`, Web e Android `.apk`) criada para sincronizar **mapas interativos completos da comunidade** (**MapGenie** e **JeanRopke**) com a gameplay ao vivo em emuladores (**PCSX2** e **RetroArch**).
+
+Durante a execução do jogo, um *worker* dedicado conecta-se ao emulador pela rede local e realiza a **leitura contínua dos ponteiros de memória do personagem** (coordenadas 3D `X`, `Y`, `Z`, matriz de rotação/orientação da câmera ou entidade e estado de condução de veículos/RC). Esses dados brutos da RAM são convertidos instantaneamente por projeção espacial (**Linear** ou **WebMercator**) para posicionar e rotacionar o ícone do jogador exatamente no quarteirão, rua ou estrutura correspondente do mapa web, contando ainda com **auto-scroll suave automático** quando o ícone se aproxima das bordas da tela.
+
+Além do rastreamento espacial, o programa monitora continuamente os **objetos, eventos e colecionáveis próximos ao jogador** (como ferraduras, ostras, pacotes ocultos, armas, veículos, *safe houses* e missões ainda não concluídas). Um círculo visual configurável envolve o ícone no mapa e, sempre que marcadores ativos entram nesse raio, o aplicativo emite **alertas visuais dinâmicos** na cor real da marcação — rotacionando automaticamente entre múltiplos itens próximos em efeito *fade* e ocultando os avisos assim que o jogador se afasta, sem poluir a tela.
+
+> **100% Seguro para RetroAchievements:** toda a comunicação ocorre de maneira estritamente **passiva** via sockets locais (`PINE TCP` no PCSX2 ou `Network Commands UDP` no RetroArch). O GameLiveMap apenas lê endereços de memória e nunca escreve na RAM, não injeta DLLs no processo do emulador e não modifica ISOs ou arquivos do jogo.
+
+---
+
+## Demonstração em Execução e Guia Visual
+
+As capturas abaixo demonstram o **GameLiveMap** rodando lado a lado com o **PCSX2** (*Grand Theft Auto: San Andreas* — `SLUS-20946`), ilustrando na prática suas funcionalidades e modo de uso:
+
+### 1. Alinhamento Preciso entre o Mapa do Jogo, Ponteiro de Memória e Painel de Calibração
+![Comparativo entre o mapa interno do jogo e a calibração no GameLiveMap](imagens/Mapa%2001.png)
+- **O que está acontecendo:** à esquerda, o mapa interno do próprio jogo pausado em *Redsands West* (Las Venturas); à direita, o **GameLiveMap** conectado automaticamente ao título `SLUS-20946` (`X: 1405.9 | Y: 1897.1`), plotando o jogador sobre o mapa interativo do **MapGenie** (`API MAPBOX` detectada).
+- **Funcionalidades e utilização:**
+  - **Reposicionamento & Ícone:** permite escolher entre 5 estilos de marcador PNG (`Seta GPS`, `Pino Clássico`, `Mira Dourada`, `Radar Neon` e `Estrela`), ativar a opção **`Manter ícone visível na tela`** (que executa scroll suave do mapa apenas quando o jogador chega perto das bordas), configurar as dimensões oficiais do mundo (`-3000` a `3000`, `6000 × 6000` em WebMercator) e ajustar `ΔX` / `ΔY` simplesmente **arrastando o pino com o mouse** sobre o mapa.
+  - **Histórico Completo:** todas as preferências de mapa, personagem/ponteiro, ícone, auto-scroll, calibração e alertas podem ser gravadas no histórico para restauração em um clique, sem sobrescrever o emulador em uso.
+
+### 2. Rastreamento em Tempo Real da Posição, Rotação e Alerta de Proximidade
+![Gameplay ao vivo sincronizada com rotação da seta e alerta de proximidade](imagens/Mapa%2002.png)
+- **O que está acontecendo:** com o jogo em movimento (`X: 1389.2 | Y: 1920.2`), o personagem caminha pela avenida olhando para o **Norte** (indicado pelo `N` no radar inferior esquerdo do jogo), e a `Seta GPS` no GameLiveMap rotaciona em tempo real apontando para cima na mesma direção.
+- **Funcionalidades e utilização:**
+  - **Leitura por Ponteiro e Matriz de Direção:** o resolver especializado lê a matriz de transformação na RAM a cada ciclo de *polling* (padrão `80ms`), acompanhando instantaneamente curvas, caminhada ou entrada em veículos.
+  - **Alerta de Item Próximo:** com o raio ativo (`60px`), o círculo ao redor do ícone assume o destaque do item detectado e exibe o banner inferior **`Item próximo: Redsands West Safe House (12px)`** (e o indicador `+1 no raio` também na barra superior), avisando exatamente a distância em pixels no mapa até o ponto de interesse.
+
+### 3. Navegação Limpa com Painel Recolhido e Ocultação Automática de Alertas
+![Modo de navegação limpa sem itens no raio de proximidade](imagens/Mapa%2003.png)
+- **O que está acontecendo:** o painel lateral foi recolhido pelo botão no canto superior direito para maximizar a área útil do mapa enquanto o jogador se desloca para o **Leste** (`X: 1423.8 | Y: 1971.2`), afastando-se das marcações anteriores.
+- **Funcionalidades e utilização:**
+  - **Zero Poluição Visual:** assim que nenhum objeto ou colecionável ativo permanece dentro do raio configurado, o círculo de verificação retorna ao tom azul-ciano neutro e **tanto o banner inferior quanto a pílula da barra superior desaparecem automaticamente**.
+  - **Controles Rápidos na Barra Superior:** mesmo com a gaveta fechada, você acompanha o status da conexão e coordenadas em tempo real, pode clicar em **`Localizar Jogador`** para centralizar a câmera imediatamente, voltar ao **`Início`** ou minimizar o aplicativo para a **Bandeja do Sistema (System Tray)** do Windows.
+
+### 4. Detecção Simultânea de Múltiplos Colecionáveis e Carrossel Inteligente
+![Detecção de múltiplos colecionáveis e objetos próximos com carrossel ativo](imagens/Mapa%2004.png)
+- **O que está acontecendo:** ao explorar uma região densa próxima ao aeroporto de Las Venturas (`X: 1436.8 | Y: 1878.7`) com visão ampliada do bairro, **5 marcações ativas** entram simultaneamente dentro do raio do jogador (*Safe House*, colecionável *Horseshoe / Ferradura*, armas e itens especiais), exibindo **`Item próximo: Redsands West Safe House (27px) | +4 no raio`**.
+- **Funcionalidades e utilização:**
+  - **Carrossel Circular em Fade (10s):** quando há múltiplos colecionáveis ou eventos próximos ao mesmo tempo, o GameLiveMap mantém uma fila circular estável e alterna suavemente em efeito *fade* a cada 10 segundos entre cada item dentro do raio, atualizando a cor do destaque e a distância em tempo real.
+  - **Filtro de Marcações Ativas:** com a opção *Validar apenas marcações ativas* habilitada, colecionáveis que você já marcou como coletados/encontrados no MapGenie ou JeanRopke são ignorados automaticamente pelos alertas.
 
 ---
 
 ## Principais Funcionalidades
 
-- **Navegador de Mapas Embutido (`WebContentsView`):** carrega mapas **MapGenie** (`Leaflet` / `Mapbox GL`) e **JeanRopke** (`Leaflet` / `MapLibre GL`) com captura automática da engine e extração dos limites geográficos do mapa (`mapBounds`).
+- **Navegador de Mapas Embutido (`WebContentsView`):** carrega mapas **MapGenie** (`Leaflet` / `Mapbox GL`) e **JeanRopke** (`Leaflet` / `MapLibre GL`) com captura automática da engine, extração de `mapBounds` e **auto-scroll suave nas bordas** (`Manter ícone visível na tela`).
 - **Vínculo com Emuladores & Identificação por Hash:**
   - **PCSX2 (PINE TCP, porta `28011`):** identifica automaticamente Título, Game ID, Versão e UUID/CRC32.
   - **RetroArch (UDP, porta `55355`):** leitura de memória e verificação automática de `network_cmd_enable = "true"` no `retroarch.cfg`.
   - **Scanner de Janelas Abertas:** lista emuladores em execução no Windows para vínculo em um clique.
-- **Presets JSON Compartilháveis & Importação Drag-and-Drop:**
+- **Presets JSON Compartilháveis & Histórico Completo:**
   - Presets embutidos validados para **Grand Theft Auto III (`SLUS-20062` • UUID `5e115fb6`)**, **Grand Theft Auto: Vice City (`SLUS-20552` v3.00 • UUID `248e6126`)**, **Grand Theft Auto: Liberty City Stories (`SLES-54135` v1.01 PAL)**, **Grand Theft Auto: Vice City Stories (`SLUS-21590` v1.00 NTSC-U)** e **Grand Theft Auto: San Andreas (`SLUS-20946` v1.03 • UUID `399a49ca`)**.
-  - Arraste e solte qualquer arquivo `.json` na janela do aplicativo ou adicione na pasta padrão de presets do usuário para auto-vinculação pelo hash/ID do jogo.
+  - Arraste e solte qualquer arquivo `.json` na janela do aplicativo para auto-vinculação por hash/ID, e salve perfis completos no **Histórico** (mapa, ponteiros/scanner, ícone, auto-scroll, calibração e alertas) independentemente do emulador conectado.
 - **Resolvers Modulares por Jogo:** arquitetura extensível (`generic`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`) com suporte a ponteiros multi-nível, redirecionamento automático dentro de veículos/RC, máquina de estados Rockstar Leeds, fallback `CSimpleTransform` e ângulo de direção.
 - **Scanner de Memória Progressivo Integrado:** busca em RAM por valores exatos, desconhecidos, alterados, inalterados, maiores ou menores, com pausa e retomada sem travar a interface (executado em `worker_threads`).
 - **Calibração Linear e WebMercator:** auto-ajuste pelas dimensões do mundo (`minX..maxX`, `minY..maxY`), calibração por 2 pontos, multiplicadores de escala (`÷2` / `×2`) e ajuste fino interativo por arraste direto do ícone no mapa (`ΔX` / `ΔY`).
 - **Alertas de Proximidade com Raio Visual:**
   - Círculo semitransparente embutido diretamente no ícone do jogador (acompanhando zoom, pan e arraste mesmo com a leitura pausada) exibido somente quando o monitoramento está ativo.
   - Barra de alerta contínua (sem piscar), colorida pela cor real da marcação próxima (com fallback amarelo), ocultada quando não há itens no raio e com **rotação circular em efeito fade de 10 segundos** quando há múltiplos itens ativos próximos.
-- **Companheiro Mobile (WebSocket LAN + Android `.apk`):** servidor WebSocket na porta `8765` para acompanhar a posição em tempo real pelo celular ou navegador.
+- **Bandeja do Sistema (System Tray) & Companheiro Mobile:** ícone nativo na bandeja do Windows para execução discreta em segundo plano enquanto o servidor WebSocket (`porta 8765`) transmite a posição em tempo real para o celular Android (`.apk`) ou navegador na rede Wi-Fi.
+- **Observabilidade, Logs Locais & Sentry:** gravação automática de logs rotativos em disco (`electron-log`), exportação de diagnóstico pelo modal de Ajuda (`?`) e suporte opcional a rastreamento remoto de erros via **Sentry** configurável em `.env.local`.
 
 ---
 
@@ -69,7 +110,10 @@ O **GameLiveMap** já inclui **presets JSON validados** e **resolvers especializ
 # 1. Instalar dependências
 yarn install
 
-# 2. Executar em modo desenvolvimento Desktop (Angular + Electron)
+# 2. (Opcional) Configurar telemetria/Sentry copiando o arquivo de exemplo
+cp .env.example .env.local
+
+# 3. Executar em modo desenvolvimento Desktop (Angular + Electron)
 yarn dev:desktop
 ```
 
@@ -84,10 +128,12 @@ No Windows, você também pode iniciar o ambiente dev diretamente pelo atalho:
 | Comando | Descrição |
 | :--- | :--- |
 | `yarn start` | Sobe apenas o servidor web Angular (`http://localhost:4200`) |
-| `yarn dev:desktop` | Inicia Angular (`ng serve`), compila `electron/` e abre o Electron em `--dev` |
+| `yarn dev:desktop` | Gera config de ambiente, inicia Angular (`ng serve`), compila `electron/` e abre o Electron em `--dev` |
 | `yarn build:web` | Gera o bundle de produção Angular em `dist/gamelivemap/browser` |
 | `yarn build:electron` | Compila os fontes TypeScript do processo Electron em `electron-dist/` |
-| `yarn build:exe` | Gera o pacote/instalador Windows (`.exe`) em `release/` |
+| `yarn build:exe` | Gera o pacote/executável portátil Windows (`.exe`) com ícone embutido em `release/` |
+| `yarn icon:gen` | Regera os ícones multi-resolução (`.ico` e `.png`) a partir de `build/icon-source.jpg` |
+| `yarn env:gen` | Gera a configuração de runtime a partir de `.env.local` / `.env` |
 | `yarn cap:sync` | Compila a interface Web e sincroniza os assets com o projeto Android Capacitor |
 | `yarn build:android` | Sincroniza o Capacitor e gera o `.apk` debug em `android/app/build/outputs/apk/debug/` |
 | `yarn test` | Executa os testes unitários Angular (Karma / Jasmine) |
@@ -101,22 +147,29 @@ GameLiveMap/
 ├── src/                               # Frontend Angular 20 (Standalone Components + Signals + SCSS)
 │   └── app/
 │       ├── core/
+│       │   ├── config/                # Modelos e configuração de ambiente/telemetria em runtime
+│       │   ├── handlers/              # GlobalErrorHandler integrado ao LoggerService e Sentry
 │       │   ├── models/                # Modelos de perfil, preset JSON, mapa e telemetria
-│       │   └── services/              # Histórico, presets, catálogo e bridge Electron/WS
+│       │   └── services/              # Histórico, presets, logs, catálogo e bridge Electron/WS
 │       └── features/
 │           ├── map-hub/               # Tela principal, painel lateral retrátil e carrossel de alertas
-│           └── help-modal/            # Modal de ajuda por abas (Geral, PCSX2, RetroArch, Memória, Mobile)
-├── electron/                          # Processo principal Electron, preload, WebContentsView e Worker
+│           └── help-modal/            # Modal de ajuda por abas + ações de diagnóstico e logs
+├── electron/                          # Processo principal Electron, System Tray, preload, WebContentsView e Worker
 │   ├── adapters/                      # Conexões PINE (PCSX2), UDP (RetroArch), Scanner e WS Broadcaster
+│   ├── logging/                       # Logger rotativo em disco (electron-log) + integração Sentry Main
 │   ├── resolvers/                     # Resolvers modulares por jogo (Generic, GTA III, VC, LCS, VCS, SA)
 │   └── workers/                       # Thread dedicada de leitura contínua e scan de memória
 ├── public/assets/
+│   ├── app-icon.png / app-icon.ico    # Ícones oficiais da aplicação em runtime
 │   ├── game-presets/                  # Presets JSON padrão (SLUS-20062, SLUS-20552, SLES-54135, SLUS-21590, SLUS-20946)
 │   └── player-icons/                  # Ícones PNG selecionáveis do jogador
+├── build/                             # Arte mestre (icon-source.jpg) e ícones multi-resolução do executável
+├── imagens/                           # Capturas de tela do jogo e do GameLiveMap em execução
 ├── android/                           # Projeto nativo Android gerado pelo Capacitor
 ├── offsets/                           # Exemplos de estrutura de endereços de memória
 ├── userscript/                        # Userscript opcional para uso direto em navegador externo
 ├── plans/                             # Análises técnicas de engenharia reversa por jogo
+├── .env.example                       # Modelo de variáveis de ambiente (SENTRY_DSN, LOG_LEVEL, etc.)
 └── docs/                              # Documentação técnica completa do projeto
     ├── README.md                      # Documentação detalhada da arquitetura, módulos e fluxos
     ├── ia_context/                    # Contexto estruturado para IA (arquitetura e telas)

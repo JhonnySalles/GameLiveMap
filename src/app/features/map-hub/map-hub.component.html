@@ -7,6 +7,7 @@
   <!-- Barra superior fixa sobre o mapa (itens 1, 2.2, 2.3) -->
   <header class="top-bar">
     <div class="top-left">
+      <img class="brand-logo" src="assets/app-icon.png" alt="GameLiveMap" />
       <span class="brand-name">GameLiveMap</span>
       <span class="platform-pill">{{ platformLabel() }}</span>
       <span class="profile-label">{{ activeProfile().title }}</span>
@@ -97,12 +98,15 @@
       <div class="home-screen">
         <!-- Topo com label de título e ações rápidas -->
         <header class="home-header">
-          <div class="home-header-text">
-            <span class="home-title-badge">Painel Inicial</span>
-            <h1>GameLiveMap — Central de Mapas em Tempo Real</h1>
-            <p class="muted truncate">
-              Perfil ativo: <strong>{{ activeProfile().title }}</strong> • {{ activeProfile().mapUrl }}
-            </p>
+          <div class="home-brand-group">
+            <img class="home-brand-logo" src="assets/app-icon.png" alt="Logo GameLiveMap" />
+            <div class="home-header-text">
+              <span class="home-title-badge">Painel Inicial</span>
+              <h1>GameLiveMap — Central de Mapas em Tempo Real</h1>
+              <p class="muted truncate">
+                Perfil ativo: <strong>{{ activeProfile().title }}</strong> • {{ activeProfile().mapUrl }}
+              </p>
+            </div>
           </div>
           <div class="home-actions">
             @for (preset of presets; track preset.id) {
