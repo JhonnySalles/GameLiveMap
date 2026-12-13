@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "gta3-ps2-usa-slus20062",
+  "title": "Grand Theft Auto III",
+  "gameId": "SLUS-20062",
+  "version": "1.40",
+  "platform": "PS2",
+  "emulator": "pcsx2",
+  "hashes": {
+    "pcsx2Uuid": "5e115fb6",
+    "crc32": "5e115fb6",
+    "elfName": "SLUS_200.62",
+    "elfMd5": "62ef4446082c58861eeaa3ee362a3fcc",
+    "elfSha1": "701f49a7be791a1f07214ae46f7056b6a2529bbe",
+    "raMd5": "8c571e6195962b27d890d9b94a13f6bf"
+  },
+  "memoryConfig": {
+    "resolverType": "gta3-renderware",
+    "addressHex": "0x00510380",
+    "isPointer": true,
+    "matrixPointerOffset": "",
+    "offsetX": "0x30",
+    "offsetY": "0x34",
+    "offsetZ": "0x38",
+    "offsetAngle": "",
+    "offsetForwardX": "0x10",
+    "offsetForwardY": "0x14",
+    "inVehicleFlagOffset": "0x358",
+    "inVehicleFlagMask": 255,
+    "vehiclePointerOffset": "0x354",
+    "remotePointerAddressHex": "0x00510384",
+    "dataType": "float32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": -2000,
+    "maxX": 2000,
+    "minY": -2000,
+    "maxY": 2000,
+    "width": 4000,
+    "height": 4000,
+    "tileGrid": {
+      "cols": 8,
+      "rows": 8,
+      "tileSize": 500
+    },
+    "landmarks": [
+      {
+        "name": "Callahan Bridge — Início do Jogo (Portland)",
+        "x": 819.01,
+        "y": -938.372,
+        "z": 36.013
+      },
+      {
+        "name": "Staunton Island Safehouse (Frente à Casa)",
+        "x": 103.0,
+        "y": -478.5,
+        "z": 15.942
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Liberty City",
+      "url": "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "jeanropke",
+      "name": "JeanRopke — GTA III Interactive Map",
+      "url": "https://jeanropke.github.io/GTAIIIMap/",
+      "autoFitToMapBounds": true
+    }
+  ],
+  "notes": "Ponteiro estático CWorld::Players[0].m_pPed (0x00510380) com CMatrix inline (+0x30/+0x34/+0x38 e forward +0x10/+0x14), suporte automático a veículos (+0x358/+0x354 e RC 0x00510384), validado na ponte inicial de Portland (Callahan Bridge: 819.01, -938.372, 36.013) e grade CRadar 8x8 de 500x500 (-2000 a +2000)."
+}
+

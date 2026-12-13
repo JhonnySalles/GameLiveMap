@@ -114,5 +114,7 @@ window.addEventListener('message', (event) => {
       mapX: Number(event.data.mapX),
       mapY: Number(event.data.mapY)
     });
+  } else if (event.data.type === 'proximity-recheck') {
+    ipcRenderer.send('glm:proximity-recheck');
   }
 });

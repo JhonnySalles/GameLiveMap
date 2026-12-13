@@ -1,5 +1,10 @@
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, OnDestroy, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import {
+  GamePresetManifest,
+  ProviderMapPreset,
+  normalizeProviderKey
+} from '../../core/models/game-preset.model';
 import {
   GameProfile,
   PLAYER_ICONS,
@@ -9,14 +14,21 @@ import {
   createInitialProfile
 } from '../../core/models/game-profile.model';
 import {
+  CalibrationConfig,
   EmulatorType,
+  MapGeoBounds,
   ScanCondition,
+  WorldDimensions,
+  computeCalibrationFromBounds,
+  computeScaleFromTwoPoints,
   projectGameToMap
 } from '../../core/models/telemetry.model';
+import { GamePresetService } from '../../core/services/game-preset.service';
 import { HistoryService } from '../../core/services/history.service';
 import {
   EmulatorBridgeService,
   MapEngineInfo,
+  NearbyMapMarker,
   OpenWindowProcess,
   PlatformService
 } from '../../core/services/platform.service';
@@ -24,7 +36,7 @@ import { HelpModalComponent } from '../help-modal/help-modal.component';
 
 const DRAWER_WIDTH_PX = 410;
 const PROXIMITY_CHECK_INTERVAL_MS = 700;
-const MARKER_ALERT_COOLDOWN_MS = 15000;
+const PROXIMITY_CAROUSEL_INTERVAL_MS = 10000;
 const FALLBACK_ALERT_COLOR = '#facc15';
 
 @Component({
@@ -34,18 +46,22 @@ const FALLBACK_ALERT_COLOR = '#facc15';
   templateUrl: './map-hub.component.html',
   styleUrl: './map-hub.component.scss'
 })
-export class MapHubComponent {
+export class MapHubComponent implements OnDestroy {
   private readonly historyService = inject(HistoryService);
   private readonly platformService = inject(PlatformService);
+  readonly presetService = inject(GamePresetService);
   readonly bridge = inject(EmulatorBridgeService);
 
   readonly drawerOpen = signal<boolean>(false);
   readonly historyTabOpen = signal<boolean>(false);
   readonly helpOpen = signal<boolean>(false);
+  readonly isDraggingJson = signal<boolean>(false);
+  readonly selectedPresetId = signal<string>('');
   readonly openWindowsVisible = signal<boolean>(false);
   readonly openWindowsLoading = signal<boolean>(false);
   readonly openWindows = signal<OpenWindowProcess[]>([]);
   readonly presets = QUICK_MAP_PRESETS;
+  readonly gamePresets = this.presetService.presets;
   readonly playerIcons = PLAYER_ICONS;
   readonly history = this.historyService.profiles;
   readonly platform = this.platformService.platform;
@@ -54,17 +70,29 @@ export class MapHubComponent {
   readonly activeProfile = signal<GameProfile>(createInitialProfile());
   readonly mapLoaded = signal<boolean>(false);
   readonly hasPlottedMarker = signal<boolean>(false);
+  readonly lastPlottedMapPos = signal<{ mapX: number; mapY: number } | null>(null);
+  readonly nearbyMarkers = signal<NearbyMapMarker[]>([]);
+  readonly activeProximityMarker = signal<NearbyMapMarker | null>(null);
+  readonly proximityPillFading = signal<boolean>(false);
+  readonly webProximityDismissed = signal<boolean>(false);
   readonly mapEngineInfo = signal<MapEngineInfo>({ detected: false, engine: 'none' });
   readonly testCoordX = signal<string>('0');
   readonly testCoordY = signal<string>('0');
   readonly feedbackMessage = signal<string>('');
   readonly feedbackBorderColor = signal<string>('');
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private radiusCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private carouselTimer: ReturnType<typeof setInterval> | null = null;
+  private pillFadeTimer: ReturnType<typeof setTimeout> | null = null;
   private historyDragStartX: number | null = null;
   private historyDragHandled = false;
   private lastProximityCheckMs = 0;
   private proximityCheckPending = false;
-  private readonly alertCooldowns = new Map<string, number>();
+  private queuedImmediateCheck: { mapX: number; mapY: number } | null = null;
+  private carouselOrderIds: string[] = [];
+  private carouselActiveId: string | null = null;
+  private pendingPillItem: NearbyMapMarker | null = null;
+  private proximityBannerDismissed = false;
 
   // Campos auxiliares do Scanner de Memória (item 1.5)
   readonly scanExactValue = signal<string>('0');
@@ -72,6 +100,14 @@ export class MapHubComponent {
   readonly scanEndHex = signal<string>('0x02000000');
   readonly activeScanKey = signal<string | null>(null);
   readonly remoteWsUrl = signal<string>('ws://192.168.0.10:8765');
+
+  readonly activeGamePreset = computed(() => {
+    const id = this.selectedPresetId() || this.activeProfile().presetId;
+    if (!id) {
+      return null;
+    }
+    return this.gamePresets().find((p) => p.id === id) ?? null;
+  });
 
   readonly projectedPosition = computed(() => {
     const tel = this.bridge.telemetry();
@@ -110,16 +146,25 @@ export class MapHubComponent {
     effect(() => {
       const pos = this.projectedPosition();
       const icon = this.getSelectedIconOption();
+      const alerts = this.activeProfile().alerts;
       if (pos && window.gameLiveMapDesktop?.updateMapMarker) {
+        untracked(() => {
+          this.lastPlottedMapPos.set({ mapX: pos.mapX, mapY: pos.mapY });
+          if (!this.hasPlottedMarker()) {
+            this.hasPlottedMarker.set(true);
+          }
+        });
         void window.gameLiveMapDesktop.updateMapMarker({
           mapX: pos.mapX,
           mapY: pos.mapY,
           angle: pos.angle,
           iconFileName: icon.fileName,
-          anchorBottom: icon.anchorBottom
+          anchorBottom: icon.anchorBottom,
+          radiusVisible: !!alerts?.enableProximityAlerts,
+          radiusPx: alerts?.radiusPx ?? 50
         });
       }
-      if (pos && this.isDesktop && this.mapLoaded() && this.activeProfile().alerts?.enableProximityAlerts) {
+      if (pos && this.isDesktop && untracked(() => this.mapLoaded()) && alerts?.enableProximityAlerts) {
         void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY);
       }
     });
@@ -130,11 +175,14 @@ export class MapHubComponent {
         const tel = this.bridge.telemetry();
         const profile = this.activeProfile();
         const cal = profile.calibration;
-        const baseX = tel ? cal.baseMapX + (tel.x - cal.baseGameX) * cal.scaleX : cal.baseMapX;
-        const baseY = tel ? cal.baseMapY + (tel.y - cal.baseGameY) * cal.scaleY : cal.baseMapY;
-        const newOffsetX = Number((mapX - baseX).toFixed(4));
-        const newOffsetY = Number((mapY - baseY).toFixed(4));
+        const unadjusted = tel
+          ? projectGameToMap(tel.x, tel.y, { ...cal, adjustOffsetX: 0, adjustOffsetY: 0 })
+          : { mapX: cal.baseMapX, mapY: cal.baseMapY };
+        const newOffsetX = Number((mapX - unadjusted.mapX).toFixed(5));
+        const newOffsetY = Number((mapY - unadjusted.mapY).toFixed(5));
 
+        this.lastPlottedMapPos.set({ mapX, mapY });
+        this.hasPlottedMarker.set(true);
         this.activeProfile.update((p) => ({
           ...p,
           calibration: {
@@ -144,6 +192,9 @@ export class MapHubComponent {
           }
         }));
         this.notify(`Diferença atualizada pelo arraste: ΔX=${newOffsetX}, ΔY=${newOffsetY}`);
+        if (this.isDesktop && this.mapLoaded() && this.activeProfile().alerts?.enableProximityAlerts) {
+          void this.checkNearbyMarkerAlerts(mapX, mapY, true);
+        }
       });
 
       window.gameLiveMapDesktop.onMapUrlChanged((url) => {
@@ -156,7 +207,40 @@ export class MapHubComponent {
           this.testCoordX.set(info.center.mapX.toFixed(2));
           this.testCoordY.set(info.center.mapY.toFixed(2));
         }
+        if (info.detected && info.mapBounds) {
+          this.tryAutoFitCalibration(info.mapBounds, false);
+        }
       });
+
+      window.gameLiveMapDesktop.onMapProximityRecheck?.(() => {
+        if (!this.isDesktop || !this.mapLoaded() || !this.activeProfile().alerts?.enableProximityAlerts) {
+          return;
+        }
+        const pos = this.projectedPosition() ?? this.lastPlottedMapPos();
+        if (pos) {
+          void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY, true);
+        }
+      });
+
+      window.gameLiveMapDesktop.onMapProximityBannerDismissed?.(() => {
+        this.proximityBannerDismissed = true;
+      });
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.stopCarouselTimer();
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.radiusCheckTimer) {
+      clearTimeout(this.radiusCheckTimer);
+      this.radiusCheckTimer = null;
+    }
+    if (this.pillFadeTimer) {
+      clearTimeout(this.pillFadeTimer);
+      this.pillFadeTimer = null;
     }
   }
 
@@ -296,6 +380,9 @@ export class MapHubComponent {
       return;
     }
     this.mapLoaded.set(true);
+    this.hasPlottedMarker.set(false);
+    this.lastPlottedMapPos.set(null);
+    this.clearProximityCarouselState();
     if (window.gameLiveMapDesktop?.setMapVisible) {
       void window.gameLiveMapDesktop.setMapVisible(true);
     }
@@ -380,11 +467,40 @@ export class MapHubComponent {
       return;
     }
     const status = await this.bridge.connectDesktop(p.emulator, p.host, Number(p.port));
-    if (status.gameId) {
-      this.activeProfile.update((curr) => ({ ...curr, gameId: status.gameId ?? curr.gameId }));
+    if (status.gameId || status.gameHash || status.gameTitle) {
+      this.activeProfile.update((curr) => ({
+        ...curr,
+        gameId: status.gameId ?? curr.gameId,
+        gameHash: status.gameHash ?? curr.gameHash,
+        title:
+          status.gameTitle &&
+          (!curr.title || curr.title.includes('Mapa Interativo'))
+            ? status.gameTitle
+            : curr.title
+      }));
     }
+
     if (status.connected && status.memoryValid) {
-      this.notify(`Vínculo validado com sucesso (${p.emulator.toUpperCase()}).`);
+      await this.presetService.refreshPresets();
+      const matched = this.presetService.findMatchingPreset({
+        gameHash: status.gameHash,
+        gameId: status.gameId,
+        gameTitle: status.gameTitle
+      });
+      if (matched) {
+        this.applyGamePreset(matched, { notifyUser: false });
+        this.notify(
+          `Jogo identificado: ${matched.title} (${status.gameId || matched.gameId}${
+            status.gameHash ? ' • Hash ' + status.gameHash : ''
+          }) — ponteiro e dimensões aplicados!`
+        );
+      } else {
+        this.notify(
+          `Vínculo validado (${p.emulator.toUpperCase()}${status.gameId ? ' • ' + status.gameId : ''}${
+            status.gameHash ? ' • Hash ' + status.gameHash : ''
+          }).`
+        );
+      }
     }
   }
 
@@ -448,21 +564,121 @@ export class MapHubComponent {
     );
   }
 
+  updateCalibrationField(
+    field: 'scaleX' | 'scaleY' | 'adjustOffsetX' | 'adjustOffsetY',
+    rawValue: number | string
+  ): void {
+    const val = Number(rawValue);
+    if (!Number.isFinite(val)) {
+      return;
+    }
+    const isScaleChange = field === 'scaleX' || field === 'scaleY';
+    this.activeProfile.update((p) => ({
+      ...p,
+      autoFitWorldBounds: isScaleChange ? false : p.autoFitWorldBounds,
+      calibration: {
+        ...p.calibration,
+        [field]: val
+      }
+    }));
+  }
+
+  multiplyCalibrationScale(factor: number): void {
+    if (!Number.isFinite(factor) || factor === 0) {
+      return;
+    }
+    const tel = this.bridge.telemetry();
+    const pos = this.projectedPosition();
+    this.activeProfile.update((p) => {
+      const cal = p.calibration;
+      const nextBase: Partial<CalibrationConfig> =
+        tel && pos
+          ? {
+              baseGameX: Number(tel.x.toFixed(4)),
+              baseGameY: Number(tel.y.toFixed(4)),
+              baseMapX: Number(pos.mapX.toFixed(6)),
+              baseMapY: Number(pos.mapY.toFixed(6)),
+              adjustOffsetX: 0,
+              adjustOffsetY: 0
+            }
+          : {};
+      return {
+        ...p,
+        autoFitWorldBounds: false,
+        calibration: {
+          ...cal,
+          ...nextBase,
+          scaleX: Number((cal.scaleX * factor).toFixed(8)),
+          scaleY: Number((cal.scaleY * factor).toFixed(8))
+        }
+      };
+    });
+    const updated = this.activeProfile().calibration;
+    this.notify(`Escala multiplicada por ×${factor}: X=${updated.scaleX}, Y=${updated.scaleY}`);
+  }
+
   captureMemoryPointAsBase(): void {
     const tel = this.bridge.telemetry();
-    if (!tel) {
-      this.notify('Nenhuma coordenada lida da memória ainda.');
+    const pos = this.projectedPosition();
+    if (!tel || !pos) {
+      this.notify('Inicie a leitura de memória ao vivo antes de ancorar o ponto base.');
       return;
     }
     this.activeProfile.update((p) => ({
       ...p,
+      autoFitWorldBounds: false,
       calibration: {
         ...p.calibration,
         baseGameX: Number(tel.x.toFixed(4)),
-        baseGameY: Number(tel.y.toFixed(4))
+        baseGameY: Number(tel.y.toFixed(4)),
+        baseMapX: Number(pos.mapX.toFixed(6)),
+        baseMapY: Number(pos.mapY.toFixed(6)),
+        adjustOffsetX: 0,
+        adjustOffsetY: 0
       }
     }));
-    this.notify(`Ponto base da memória capturado: (${tel.x.toFixed(2)}, ${tel.y.toFixed(2)})`);
+    this.notify(
+      `1º Ponto Base ancorado em (${tel.x.toFixed(1)}, ${tel.y.toFixed(1)}). Agora altere a Escala (ou ande até outro local, arraste o pino e clique em "Calibrar 2º Ponto").`
+    );
+  }
+
+  calibrateScaleFromSecondPoint(): void {
+    const tel = this.bridge.telemetry();
+    const pos = this.projectedPosition();
+    if (!tel || !pos) {
+      this.notify('Inicie a leitura de memória ao vivo para calibrar pelo 2º ponto.');
+      return;
+    }
+    const cal = this.activeProfile().calibration;
+    const dist = Math.hypot(tel.x - cal.baseGameX, tel.y - cal.baseGameY);
+    if (dist < 5) {
+      this.notify(
+        'Ande pelo menos alguns metros a partir do 1º Ponto Base, arraste o pino até sua posição real no mapa e clique novamente.'
+      );
+      return;
+    }
+
+    const solved = computeScaleFromTwoPoints(
+      { x: cal.baseGameX, y: cal.baseGameY },
+      { mapX: cal.baseMapX, mapY: cal.baseMapY },
+      { x: tel.x, y: tel.y },
+      { mapX: pos.mapX, mapY: pos.mapY },
+      cal.projectionMode,
+      { scaleX: cal.scaleX, scaleY: cal.scaleY }
+    );
+
+    this.activeProfile.update((p) => ({
+      ...p,
+      autoFitWorldBounds: false,
+      calibration: {
+        ...p.calibration,
+        scaleX: solved.scaleX,
+        scaleY: solved.scaleY,
+        adjustOffsetX: 0,
+        adjustOffsetY: 0
+      }
+    }));
+    this.notify(`Escala calibrada pelos 2 pontos: Escala X=${solved.scaleX}, Escala Y=${solved.scaleY}`);
   }
 
   saveCurrentToHistory(asNew = false): void {
@@ -546,11 +762,307 @@ export class MapHubComponent {
       this.testCoordX.set(info.center.mapX.toFixed(2));
       this.testCoordY.set(info.center.mapY.toFixed(2));
     }
+    if (info.detected && info.mapBounds) {
+      this.tryAutoFitCalibration(info.mapBounds, false);
+    }
     this.notify(
       info.detected
         ? `API do mapa detectada: ${info.engine.toUpperCase()}.`
         : `API do mapa não detectada (${info.diagnostic ?? 'sem detalhes'}).`
     );
+  }
+
+  onSelectGamePresetId(presetId: string): void {
+    this.selectedPresetId.set(presetId);
+    const found = this.gamePresets().find((p) => p.id === presetId);
+    if (found) {
+      this.applyGamePreset(found, { notifyUser: true });
+    }
+  }
+
+  applyGamePreset(
+    preset: GamePresetManifest,
+    opts?: { notifyUser?: boolean; openRecommendedUrl?: string }
+  ): void {
+    this.selectedPresetId.set(preset.id);
+    const curr = this.activeProfile();
+    const normalizeUrl = (u?: string) => (u || '').trim().replace(/\/+$/, '').toLowerCase();
+    const currNorm = normalizeUrl(curr.mapUrl);
+    const allowedPresetUrls = new Set<string>(
+      [preset.defaultMapUrl, ...(preset.recommendedMaps ?? []).map((m) => m.url)]
+        .filter((u): u is string => Boolean(u))
+        .map(normalizeUrl)
+    );
+    const isGenericUrl =
+      !currNorm ||
+      currNorm === 'https://jeanropke.github.io' ||
+      currNorm === 'https://mapgenie.io';
+    const switchedDifferentGame =
+      Boolean(preset.defaultMapUrl) &&
+      allowedPresetUrls.size > 0 &&
+      !allowedPresetUrls.has(currNorm) &&
+      ((Boolean(curr.presetId) && curr.presetId !== preset.id) ||
+        (Boolean(curr.gameId) &&
+          Boolean(preset.gameId) &&
+          curr.gameId.toLowerCase() !== preset.gameId.toLowerCase()) ||
+        currNorm.includes('mapgenie.io/') ||
+        currNorm.includes('jeanropke.github.io/'));
+    const nextUrl =
+      opts?.openRecommendedUrl ||
+      ((isGenericUrl || switchedDifferentGame) && preset.defaultMapUrl ? preset.defaultMapUrl : curr.mapUrl);
+    const urlChanged = normalizeUrl(nextUrl) !== currNorm;
+    const providerKey = normalizeProviderKey(nextUrl || curr.provider);
+    const savedCal = preset.mapCalibrations?.[providerKey];
+
+    const world: WorldDimensions = {
+      minX: preset.worldDimensions.minX,
+      maxX: preset.worldDimensions.maxX,
+      minY: preset.worldDimensions.minY,
+      maxY: preset.worldDimensions.maxY,
+      width: preset.worldDimensions.maxX - preset.worldDimensions.minX,
+      height: preset.worldDimensions.maxY - preset.worldDimensions.minY
+    };
+
+    let nextCalibration = savedCal ? structuredClone(savedCal) : curr.calibration;
+    const autoFit = !savedCal;
+    const liveBounds = !urlChanged ? this.mapEngineInfo().mapBounds : undefined;
+    if (autoFit && liveBounds) {
+      const fitted = computeCalibrationFromBounds(world, liveBounds);
+      if (fitted) {
+        nextCalibration = fitted;
+      }
+    }
+
+    const nextMemory = structuredClone(preset.memoryConfig);
+    this.activeProfile.update((p) => ({
+      ...p,
+      title: preset.title,
+      gameId: preset.gameId || p.gameId,
+      gameHash: preset.hashes.pcsx2Uuid || preset.hashes.crc32 || p.gameHash,
+      presetId: preset.id,
+      mapUrl: nextUrl,
+      provider: providerKey === 'mapgenie' ? 'MapGenie' : providerKey === 'jeanropke' ? 'JeanRopke' : p.provider,
+      memoryConfig: nextMemory,
+      worldDimensions: world,
+      autoFitWorldBounds: autoFit,
+      calibration: nextCalibration
+    }));
+
+    if (this.bridge.pollingActive()) {
+      void this.bridge.startPolling(nextMemory);
+    }
+
+    if (opts?.openRecommendedUrl || (urlChanged && this.mapLoaded())) {
+      void this.loadMap();
+    }
+
+    if (opts?.notifyUser !== false) {
+      this.notify(`Preset aplicado: ${preset.title} (${preset.gameId}).`);
+    }
+  }
+
+  openPresetRecommendedMap(rec: ProviderMapPreset): void {
+    const preset = this.activeGamePreset();
+    if (preset) {
+      this.applyGamePreset(preset, { notifyUser: false, openRecommendedUrl: rec.url });
+    } else {
+      this.activeProfile.update((p) => ({
+        ...p,
+        provider: rec.provider,
+        mapUrl: rec.url,
+        autoFitWorldBounds: rec.autoFitToMapBounds ?? true
+      }));
+      void this.loadMap();
+    }
+  }
+
+  ensureWorldDimensions(): void {
+    if (this.activeProfile().worldDimensions) {
+      return;
+    }
+    this.activeProfile.update((p) => ({
+      ...p,
+      worldDimensions: { minX: -2000, maxX: 2000, minY: -2000, maxY: 2000, width: 4000, height: 4000 },
+      autoFitWorldBounds: true
+    }));
+  }
+
+  updateWorldBound(field: 'minX' | 'maxX' | 'minY' | 'maxY', rawValue: number): void {
+    const val = Number(rawValue);
+    if (!Number.isFinite(val)) {
+      return;
+    }
+    this.activeProfile.update((p) => {
+      const base = p.worldDimensions ?? { minX: -2000, maxX: 2000, minY: -2000, maxY: 2000, width: 4000, height: 4000 };
+      const next = { ...base, [field]: val };
+      next.width = next.maxX - next.minX;
+      next.height = next.maxY - next.minY;
+      return { ...p, worldDimensions: next };
+    });
+  }
+
+  async autoCalibrateFromWorldBounds(): Promise<void> {
+    this.ensureWorldDimensions();
+    let bounds = this.mapEngineInfo().mapBounds;
+    if (!bounds && window.gameLiveMapDesktop?.getMapEngineInfo) {
+      const info = await window.gameLiveMapDesktop.getMapEngineInfo();
+      this.mapEngineInfo.set(info);
+      bounds = info.mapBounds;
+    }
+    if (!bounds) {
+      this.notify('Abra um mapa (MapGenie / JeanRopke) e aguarde detectar a API para auto-calibrar pelas dimensões.');
+      return;
+    }
+    this.tryAutoFitCalibration(bounds, true);
+  }
+
+  private tryAutoFitCalibration(bounds: MapGeoBounds, forceResetAdjust: boolean): void {
+    const p = this.activeProfile();
+    if (!p.worldDimensions || (!p.autoFitWorldBounds && !forceResetAdjust)) {
+      return;
+    }
+    const cal = computeCalibrationFromBounds(
+      p.worldDimensions,
+      bounds,
+      forceResetAdjust
+        ? { adjustOffsetX: 0, adjustOffsetY: 0 }
+        : { adjustOffsetX: p.calibration.adjustOffsetX, adjustOffsetY: p.calibration.adjustOffsetY }
+    );
+    if (!cal) {
+      return;
+    }
+    this.activeProfile.update((curr) => ({
+      ...curr,
+      autoFitWorldBounds: true,
+      calibration: cal
+    }));
+    if (forceResetAdjust) {
+      this.notify(
+        `Mapa configurado pelas dimensões (${p.worldDimensions.width}x${p.worldDimensions.height} → ${
+          cal.projectionMode === 'mercator' ? 'WebMercator' : 'Linear'
+        }).`
+      );
+    }
+  }
+
+  async refreshPresetsList(): Promise<void> {
+    const list = await this.presetService.refreshPresets();
+    this.notify(`${list.length} preset(s) JSON carregado(s) da biblioteca.`);
+  }
+
+  async saveCurrentAsGamePreset(): Promise<void> {
+    const manifest = this.presetService.buildManifestFromProfile(
+      this.activeProfile(),
+      this.activeGamePreset()
+    );
+    const res = await this.presetService.savePresetToFolder(manifest);
+    if (res.ok) {
+      this.selectedPresetId.set(manifest.id);
+      this.notify(`Preset salvo na pasta padrão: ${res.fileName}`);
+    } else {
+      this.notify(res.error || 'Erro ao salvar preset JSON.');
+    }
+  }
+
+  exportCurrentGamePresetJson(): void {
+    const manifest = this.presetService.buildManifestFromProfile(
+      this.activeProfile(),
+      this.activeGamePreset()
+    );
+    const json = JSON.stringify(manifest, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = (manifest.gameId || manifest.id || 'game-preset').replace(/[^a-zA-Z0-9._-]/g, '_');
+    a.href = url;
+    a.download = `${safeName}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    this.notify(`Arquivo "${safeName}.json" exportado para compartilhamento!`);
+  }
+
+  onImportPresetFile(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+    void this.importJsonBlob(file);
+    input.value = '';
+  }
+
+  async openPresetsFolder(): Promise<void> {
+    const folder = await this.presetService.openPresetsFolder();
+    if (folder) {
+      this.notify(`Pasta de presets aberta: ${folder}`);
+    } else {
+      this.notify('Pasta local disponível apenas na versão Windows (.exe).');
+    }
+  }
+
+  onWindowDragOver(event: DragEvent): void {
+    if (!event.dataTransfer?.types?.includes('Files')) {
+      return;
+    }
+    event.preventDefault();
+    if (!this.isDraggingJson()) {
+      this.isDraggingJson.set(true);
+      if (this.isDesktop && this.mapLoaded() && window.gameLiveMapDesktop?.setMapVisible) {
+        void window.gameLiveMapDesktop.setMapVisible(false);
+      }
+    }
+  }
+
+  onWindowDragLeave(event: DragEvent): void {
+    if (event.relatedTarget !== null) {
+      return;
+    }
+    this.restoreAfterDragOverlay();
+  }
+
+  onWindowDrop(event: DragEvent): void {
+    event.preventDefault();
+    this.restoreAfterDragOverlay();
+    const files = event.dataTransfer?.files;
+    if (!files || files.length === 0) {
+      return;
+    }
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (f.name.toLowerCase().endsWith('.json')) {
+        void this.importJsonBlob(f);
+      }
+    }
+  }
+
+  private restoreAfterDragOverlay(): void {
+    if (!this.isDraggingJson()) {
+      return;
+    }
+    this.isDraggingJson.set(false);
+    if (this.isDesktop && this.mapLoaded() && !this.helpOpen() && window.gameLiveMapDesktop?.setMapVisible) {
+      void window.gameLiveMapDesktop.setMapVisible(true);
+    }
+  }
+
+  private async importJsonBlob(file: File): Promise<void> {
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const count = this.historyService.importJson(raw);
+        this.notify(`${count} perfil(is) importado(s) para o histórico.`);
+        return;
+      }
+      const imported = await this.presetService.importPresetJson(raw);
+      this.applyGamePreset(imported, { notifyUser: false });
+      const hashLabel = imported.hashes.pcsx2Uuid || imported.hashes.crc32 || imported.hashes.raMd5 || '';
+      this.notify(
+        `Preset "${imported.title}" (${imported.gameId}${hashLabel ? ' • Hash ' + hashLabel : ''}) importado e aplicado!`
+      );
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Falha ao importar arquivo JSON.');
+    }
   }
 
   async plotDirectCoordinate(): Promise<void> {
@@ -565,6 +1077,7 @@ export class MapHubComponent {
       return;
     }
     const icon = this.getSelectedIconOption();
+    const alerts = this.activeProfile().alerts;
     if (!window.gameLiveMapDesktop?.updateMapMarker) {
       return;
     }
@@ -572,13 +1085,20 @@ export class MapHubComponent {
       mapX: x,
       mapY: y,
       iconFileName: icon.fileName,
-      anchorBottom: icon.anchorBottom
+      anchorBottom: icon.anchorBottom,
+      radiusVisible: !!alerts?.enableProximityAlerts,
+      radiusPx: alerts?.radiusPx ?? 50
     });
     if (!ok) {
       await this.refreshMapEngine();
     } else {
       this.hasPlottedMarker.set(true);
+      this.lastPlottedMapPos.set({ mapX: x, mapY: y });
+      this.syncProximityRadiusOverlay();
       this.notify(`Ponto plotado na API do mapa em (${x}, ${y}).`);
+      if (alerts?.enableProximityAlerts) {
+        void this.checkNearbyMarkerAlerts(x, y, true);
+      }
     }
   }
 
@@ -588,13 +1108,16 @@ export class MapHubComponent {
       return;
     }
     const icon = this.getSelectedIconOption();
+    const alerts = this.activeProfile().alerts;
     if (!window.gameLiveMapDesktop?.plotTestMarker) {
       this.notify('Plotagem direta no mapa externo disponível no app Windows (.exe).');
       return;
     }
     const ok = await window.gameLiveMapDesktop.plotTestMarker({
       iconFileName: icon.fileName,
-      anchorBottom: icon.anchorBottom
+      anchorBottom: icon.anchorBottom,
+      radiusVisible: !!alerts?.enableProximityAlerts,
+      radiusPx: alerts?.radiusPx ?? 50
     });
     if (!ok) {
       await this.refreshMapEngine();
@@ -606,43 +1129,296 @@ export class MapHubComponent {
     } else {
       this.hasPlottedMarker.set(true);
       await this.refreshMapEngine();
+      const center = this.mapEngineInfo().center;
+      if (center) {
+        this.lastPlottedMapPos.set({ mapX: center.mapX, mapY: center.mapY });
+      }
+      this.syncProximityRadiusOverlay();
       this.notify('Ícone plotado pela API do mapa! Arraste-o para ajustar.');
+      if (center && alerts?.enableProximityAlerts) {
+        void this.checkNearbyMarkerAlerts(center.mapX, center.mapY, true);
+      }
     }
   }
 
-  private async checkNearbyMarkerAlerts(mapX: number, mapY: number): Promise<void> {
-    if (this.proximityCheckPending || !window.gameLiveMapDesktop?.findNearbyMarkers) {
+  updateAlertEnabled(enabled: boolean): void {
+    const flag = !!enabled;
+    this.activeProfile.update((p) => ({
+      ...p,
+      alerts: {
+        ...p.alerts,
+        enableProximityAlerts: flag
+      }
+    }));
+    if (!flag) {
+      if (this.radiusCheckTimer) {
+        clearTimeout(this.radiusCheckTimer);
+        this.radiusCheckTimer = null;
+      }
+      this.clearProximityCarouselState();
+      this.syncProximityRadiusOverlay(null);
+      return;
+    }
+    this.proximityBannerDismissed = false;
+    this.webProximityDismissed.set(false);
+    this.syncProximityRadiusOverlay(null);
+    const pos = this.projectedPosition() ?? this.lastPlottedMapPos();
+    if (pos && this.isDesktop && this.mapLoaded()) {
+      void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY, true);
+    }
+  }
+
+  updateAlertOnlyActive(onlyActive: boolean): void {
+    const flag = !!onlyActive;
+    this.activeProfile.update((p) => ({
+      ...p,
+      alerts: {
+        ...p.alerts,
+        onlyActiveMarkers: flag
+      }
+    }));
+    const pos = this.projectedPosition() ?? this.lastPlottedMapPos();
+    if (pos && this.isDesktop && this.mapLoaded() && this.activeProfile().alerts.enableProximityAlerts) {
+      void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY, true);
+    }
+  }
+
+  updateAlertRadius(rawValue: number | string): void {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) {
+      return;
+    }
+    const clamped = Math.max(10, Math.min(400, Math.round(parsed)));
+    this.activeProfile.update((p) => ({
+      ...p,
+      alerts: {
+        ...p.alerts,
+        radiusPx: clamped
+      }
+    }));
+
+    const activeItem = this.activeProximityMarker();
+    const currentHighlight = activeItem ? activeItem.color || FALLBACK_ALERT_COLOR : null;
+    this.syncProximityRadiusOverlay(currentHighlight);
+
+    if (!this.isDesktop || !this.mapLoaded() || !this.activeProfile().alerts.enableProximityAlerts) {
+      return;
+    }
+    if (this.radiusCheckTimer) {
+      clearTimeout(this.radiusCheckTimer);
+    }
+    this.radiusCheckTimer = setTimeout(() => {
+      this.radiusCheckTimer = null;
+      const pos = this.projectedPosition() ?? this.lastPlottedMapPos();
+      if (pos) {
+        void this.checkNearbyMarkerAlerts(pos.mapX, pos.mapY, true);
+      }
+    }, 120);
+  }
+
+  dismissWebProximityBanner(): void {
+    this.webProximityDismissed.set(true);
+  }
+
+  private stopCarouselTimer(): void {
+    if (this.carouselTimer) {
+      clearInterval(this.carouselTimer);
+      this.carouselTimer = null;
+    }
+  }
+
+  private restartCarouselTimerIfNeeded(): void {
+    this.stopCarouselTimer();
+    if (this.carouselOrderIds.length > 1 && this.activeProfile().alerts?.enableProximityAlerts) {
+      this.carouselTimer = setInterval(() => {
+        this.advanceProximityCarousel();
+      }, PROXIMITY_CAROUSEL_INTERVAL_MS);
+    }
+  }
+
+  private clearProximityCarouselState(): void {
+    this.stopCarouselTimer();
+    if (this.pillFadeTimer) {
+      clearTimeout(this.pillFadeTimer);
+      this.pillFadeTimer = null;
+    }
+    this.carouselOrderIds = [];
+    this.carouselActiveId = null;
+    this.pendingPillItem = null;
+    this.proximityBannerDismissed = false;
+    this.webProximityDismissed.set(false);
+    this.proximityPillFading.set(false);
+    this.nearbyMarkers.set([]);
+    this.activeProximityMarker.set(null);
+    this.pushProximityBanner(null, 0);
+  }
+
+  private pushProximityBanner(item: NearbyMapMarker | null, extraCount: number): void {
+    if (!this.isDesktop || !window.gameLiveMapDesktop?.setMapProximityBanner) {
+      return;
+    }
+    if (!item || !this.activeProfile().alerts?.enableProximityAlerts || !this.mapLoaded()) {
+      void window.gameLiveMapDesktop.setMapProximityBanner({ visible: false });
+      return;
+    }
+    void window.gameLiveMapDesktop.setMapProximityBanner({
+      visible: true,
+      id: item.id,
+      label: item.label,
+      distancePx: item.distancePx,
+      extraCount,
+      borderColor: item.color || FALLBACK_ALERT_COLOR
+    });
+  }
+
+  private applyActiveCarouselItem(
+    item: NearbyMapMarker,
+    totalCount: number,
+    animateSwap: boolean
+  ): void {
+    const prevId = this.carouselActiveId;
+    this.carouselActiveId = item.id;
+    const highlightColor = item.color || FALLBACK_ALERT_COLOR;
+    const extraCount = Math.max(0, totalCount - 1);
+
+    this.pendingPillItem = item;
+    if (animateSwap && prevId && prevId !== item.id) {
+      if (this.pillFadeTimer) {
+        clearTimeout(this.pillFadeTimer);
+      }
+      this.proximityPillFading.set(true);
+      this.pillFadeTimer = setTimeout(() => {
+        this.pillFadeTimer = null;
+        this.activeProximityMarker.set(this.pendingPillItem ?? item);
+        this.proximityPillFading.set(false);
+      }, 240);
+    } else if (!this.proximityPillFading()) {
+      this.activeProximityMarker.set(item);
+    }
+
+    this.syncProximityRadiusOverlay(highlightColor);
+    this.pushProximityBanner(this.proximityBannerDismissed ? null : item, extraCount);
+  }
+
+  private advanceProximityCarousel(): void {
+    const list = this.nearbyMarkers();
+    if (!this.activeProfile().alerts?.enableProximityAlerts || list.length <= 1 || this.carouselOrderIds.length <= 1) {
+      this.stopCarouselTimer();
+      return;
+    }
+    const byId = new Map(list.map((m) => [m.id, m]));
+    this.carouselOrderIds = this.carouselOrderIds.filter((id) => byId.has(id));
+    if (this.carouselOrderIds.length <= 1) {
+      this.stopCarouselTimer();
+      return;
+    }
+    const currIdx = this.carouselOrderIds.indexOf(this.carouselActiveId ?? '');
+    const nextIdx = (currIdx + 1) % this.carouselOrderIds.length;
+    const nextItem = byId.get(this.carouselOrderIds[nextIdx]);
+    if (nextItem) {
+      this.applyActiveCarouselItem(nextItem, this.carouselOrderIds.length, true);
+    }
+  }
+
+  private updateProximityCarousel(nearby: NearbyMapMarker[]): void {
+    if (!nearby.length || !this.activeProfile().alerts?.enableProximityAlerts) {
+      this.clearProximityCarouselState();
+      this.syncProximityRadiusOverlay(null);
+      return;
+    }
+
+    this.nearbyMarkers.set(nearby);
+    const byId = new Map(nearby.map((m) => [m.id, m]));
+
+    // Preserva a ordem circular dos itens que continuam no raio e acrescenta novos ao final do anel
+    const nextRing = this.carouselOrderIds.filter((id) => byId.has(id));
+    const ringSet = new Set(nextRing);
+    for (const marker of nearby) {
+      if (!ringSet.has(marker.id)) {
+        nextRing.push(marker.id);
+        ringSet.add(marker.id);
+      }
+    }
+    const prevActiveIdx = this.carouselActiveId ? this.carouselOrderIds.indexOf(this.carouselActiveId) : -1;
+    this.carouselOrderIds = nextRing;
+
+    if (this.carouselActiveId && byId.has(this.carouselActiveId)) {
+      const updatedCurrent = byId.get(this.carouselActiveId)!;
+      this.applyActiveCarouselItem(updatedCurrent, nextRing.length, false);
+      if (nextRing.length > 1 && !this.carouselTimer) {
+        this.restartCarouselTimerIfNeeded();
+      } else if (nextRing.length <= 1 && this.carouselTimer) {
+        this.stopCarouselTimer();
+      }
+      return;
+    }
+
+    // Primeiro item detectado ou o item exibido acabou de sair do raio: avança suavemente no círculo
+    const fallbackIdx = prevActiveIdx >= 0 ? prevActiveIdx % nextRing.length : 0;
+    const nextActive = byId.get(nextRing[fallbackIdx]) ?? nearby[0];
+    const hadPreviousActive = this.carouselActiveId !== null;
+    this.applyActiveCarouselItem(nextActive, nextRing.length, hadPreviousActive);
+    this.restartCarouselTimerIfNeeded();
+  }
+
+  private syncProximityRadiusOverlay(activeColor?: string | null): void {
+    if (!this.isDesktop || !window.gameLiveMapDesktop?.setMapProximityRadius) {
+      return;
+    }
+    const alerts = this.activeProfile().alerts;
+    const hasMarker =
+      this.hasPlottedMarker() ||
+      this.projectedPosition() !== null ||
+      this.lastPlottedMapPos() !== null;
+    const visible = !!alerts?.enableProximityAlerts && this.mapLoaded() && hasMarker;
+    void window.gameLiveMapDesktop.setMapProximityRadius({
+      visible,
+      radiusPx: alerts?.radiusPx ?? 50,
+      activeColor: visible ? (activeColor ?? null) : null
+    });
+  }
+
+  private async checkNearbyMarkerAlerts(
+    mapX: number,
+    mapY: number,
+    forceImmediate = false
+  ): Promise<void> {
+    if (!window.gameLiveMapDesktop?.findNearbyMarkers) {
+      return;
+    }
+    if (this.proximityCheckPending) {
+      if (forceImmediate) {
+        this.queuedImmediateCheck = { mapX, mapY };
+      }
       return;
     }
     const now = Date.now();
-    if (now - this.lastProximityCheckMs < PROXIMITY_CHECK_INTERVAL_MS) {
+    if (!forceImmediate && now - this.lastProximityCheckMs < PROXIMITY_CHECK_INTERVAL_MS) {
       return;
     }
     this.lastProximityCheckMs = now;
     this.proximityCheckPending = true;
     try {
       const alerts = this.activeProfile().alerts;
+      if (!alerts?.enableProximityAlerts) {
+        this.clearProximityCarouselState();
+        this.syncProximityRadiusOverlay(null);
+        return;
+      }
       const nearby = await window.gameLiveMapDesktop.findNearbyMarkers({
         mapX,
         mapY,
-        radiusPx: alerts?.radiusPx ?? 50,
-        onlyActive: alerts?.onlyActiveMarkers ?? true
+        radiusPx: alerts.radiusPx ?? 50,
+        onlyActive: alerts.onlyActiveMarkers ?? true
       });
-      if (!nearby.length) {
-        return;
-      }
-      const ts = Date.now();
-      for (const marker of nearby) {
-        const lastAlerted = this.alertCooldowns.get(marker.id) ?? 0;
-        if (ts - lastAlerted >= MARKER_ALERT_COOLDOWN_MS) {
-          this.alertCooldowns.set(marker.id, ts);
-          const borderColor = marker.color || FALLBACK_ALERT_COLOR;
-          this.notify(`Evento próximo: ${marker.label} (${marker.distancePx}px)`, borderColor);
-          break;
-        }
-      }
+      this.updateProximityCarousel(nearby);
     } finally {
       this.proximityCheckPending = false;
+      if (this.queuedImmediateCheck) {
+        const next = this.queuedImmediateCheck;
+        this.queuedImmediateCheck = null;
+        void this.checkNearbyMarkerAlerts(next.mapX, next.mapY, true);
+      }
     }
   }
 

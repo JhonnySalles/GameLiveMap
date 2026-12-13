@@ -1,4 +1,9 @@
-<div class="app-shell">
+<div
+  class="app-shell"
+  (dragover)="onWindowDragOver($event)"
+  (dragleave)="onWindowDragLeave($event)"
+  (drop)="onWindowDrop($event)"
+>
   <!-- Barra superior fixa sobre o mapa (itens 1, 2.2, 2.3) -->
   <header class="top-bar">
     <div class="top-left">
@@ -21,6 +26,24 @@
         </span>
       } @else {
         <span class="status-pill idle">Emulador desconectado</span>
+      }
+
+      @if (activeProfile().alerts.enableProximityAlerts && activeProximityMarker(); as currentItem) {
+        <span
+          class="nearby-pill"
+          [style.borderColor]="currentItem.color || '#facc15'"
+          [title]="'Item próximo dentro do raio de ' + activeProfile().alerts.radiusPx + 'px'"
+        >
+          <span class="nearby-pill-body" [class.fading]="proximityPillFading()">
+            <span class="nearby-dot" [style.background]="currentItem.color || '#facc15'"></span>
+            <span class="nearby-text truncate">
+              Item próximo: {{ currentItem.label }} ({{ currentItem.distancePx }}px)
+            </span>
+          </span>
+          @if (nearbyMarkers().length > 1) {
+            <span class="nearby-more">+{{ nearbyMarkers().length - 1 }} no raio</span>
+          }
+        </span>
       }
 
       @if (isDesktop && mapLoaded()) {
@@ -93,6 +116,10 @@
             <button type="button" class="btn-secondary" (click)="toggleDrawer()">
               {{ drawerOpen() ? 'Ocultar Painel' : 'Abrir Configurações' }}
             </button>
+            <label class="btn-chip file-btn">
+              Importar Preset (.json)
+              <input type="file" accept="application/json,.json" (change)="onImportPresetFile($event)" hidden />
+            </label>
           </div>
         </header>
 
@@ -360,12 +387,24 @@
             <div class="alert-warn">{{ bridge.status().warning }}</div>
           }
 
-          <label>Código do Jogo (Game ID — detectado ou editável)</label>
-          <input
-            type="text"
-            [(ngModel)]="activeProfile().gameId"
-            placeholder="Ex: ID do Jogo"
-          />
+          <div class="grid-2">
+            <div>
+              <label>Código do Jogo (Game ID)</label>
+              <input
+                type="text"
+                [(ngModel)]="activeProfile().gameId"
+                placeholder="Ex: SLUS-20062"
+              />
+            </div>
+            <div>
+              <label>Hash / UUID do Jogo</label>
+              <input
+                type="text"
+                [(ngModel)]="activeProfile().gameHash"
+                placeholder="Ex: 5e115fb6"
+              />
+            </div>
+          </div>
         } @else {
           <label>WebSocket do PC na rede Wi-Fi</label>
           <div class="row">
@@ -384,13 +423,76 @@
         }
       </section>
 
-      <!-- Personagem: Endereço de Memória ou Busca -->
+      <!-- Personagem: Presets JSON por Hash, Endereço de Memória ou Busca -->
       <section class="card">
-        <h3>Personagem</h3>
-        <div class="grid-2">
+        <div class="card-head-row">
+          <h3>Personagem</h3>
+          <button type="button" class="btn-chip" (click)="refreshPresetsList()">
+            Atualizar JSONs
+          </button>
+        </div>
+
+        <label>Preset do Jogo (.json — auto-vinculado por Hash/ID ou escolha na lista)</label>
+        <select
+          [ngModel]="selectedPresetId() || activeProfile().presetId || ''"
+          (ngModelChange)="onSelectGamePresetId($event)"
+        >
+          <option value="">-- Selecionar Preset da Pasta --</option>
+          @for (gp of gamePresets(); track gp.id) {
+            <option [value]="gp.id">
+              {{ gp.title }} ({{ gp.gameId }}{{ gp.hashes.pcsx2Uuid ? ' • ' + gp.hashes.pcsx2Uuid : '' }})
+            </option>
+          }
+        </select>
+
+        @if (activeGamePreset(); as gp) {
+          @if (gp.recommendedMaps?.length) {
+            <div class="preset-grid">
+              @for (rec of gp.recommendedMaps; track rec.url) {
+                <button
+                  type="button"
+                  class="btn-chip"
+                  (click)="openPresetRecommendedMap(rec)"
+                >
+                  Abrir {{ rec.name }}
+                </button>
+              }
+            </div>
+          }
+        }
+
+        <div class="preset-grid">
+          <button type="button" class="btn-secondary" (click)="saveCurrentAsGamePreset()">
+            Salvar na Pasta
+          </button>
+          <button type="button" class="btn-secondary" (click)="exportCurrentGamePresetJson()">
+            Compartilhar (.json)
+          </button>
+          <label class="btn-secondary file-btn">
+            Importar .json
+            <input type="file" accept="application/json,.json" (change)="onImportPresetFile($event)" hidden />
+          </label>
+          @if (isDesktop) {
+            <button type="button" class="btn-chip" (click)="openPresetsFolder()">
+              Pasta JSONs
+            </button>
+          }
+        </div>
+        <p class="hint">
+          Arraste um arquivo <code>.json</code> para a janela ou adicione na pasta de presets para compartilhar pelo mesmo hash.
+        </p>
+
+        <div class="grid-2 mt-sm">
           <div>
-            <label>Base / Ponteiro (Hex)</label>
-            <input type="text" [(ngModel)]="activeProfile().memoryConfig.addressHex" />
+            <label>Módulo / Script do Jogo</label>
+            <select [(ngModel)]="activeProfile().memoryConfig.resolverType">
+              <option value="generic">Genérico (Ponteiro / Direto)</option>
+              <option value="gta3-renderware">GTA III (RenderWare Inline)</option>
+              <option value="gtavc-renderware">GTA Vice City (RenderWare Inline)</option>
+              <option value="gtalcs-renderware">GTA Liberty City Stories (Rockstar Leeds Inline)</option>
+              <option value="gtavcs-renderware">GTA Vice City Stories (Rockstar Leeds Estados)</option>
+              <option value="gtasa-renderware">GTA San Andreas (CPlaceable 2 Níveis)</option>
+            </select>
           </div>
           <div>
             <label>Tipo de Leitura</label>
@@ -398,6 +500,21 @@
               <option [ngValue]="true">Ponteiro Estático</option>
               <option [ngValue]="false">Endereço Direto</option>
             </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label>Base / Ponteiro (Hex)</label>
+            <input type="text" [(ngModel)]="activeProfile().memoryConfig.addressHex" />
+          </div>
+          <div>
+            <label>Off Matriz 2º Nível (ex: 0x14)</label>
+            <input
+              type="text"
+              [(ngModel)]="activeProfile().memoryConfig.matrixPointerOffset"
+              placeholder="Opcional (0x14 no GTA SA)"
+            />
           </div>
         </div>
 
@@ -559,27 +676,112 @@
           }
         </div>
 
+        <div class="scanner-box">
+          <div class="row window-picker-head">
+            <label>Dimensões do Mundo (Auto-ajuste MapGenie / JeanRopke)</label>
+            <button type="button" class="btn-chip" (click)="autoCalibrateFromWorldBounds()">
+              Auto-Calibrar pelas Dimensões
+            </button>
+          </div>
+          @if (activeProfile().worldDimensions; as wd) {
+            <div class="grid-4">
+              <div>
+                <label>Min X</label>
+                <input type="number" [ngModel]="wd.minX" (ngModelChange)="updateWorldBound('minX', $event)" />
+              </div>
+              <div>
+                <label>Max X</label>
+                <input type="number" [ngModel]="wd.maxX" (ngModelChange)="updateWorldBound('maxX', $event)" />
+              </div>
+              <div>
+                <label>Min Y</label>
+                <input type="number" [ngModel]="wd.minY" (ngModelChange)="updateWorldBound('minY', $event)" />
+              </div>
+              <div>
+                <label>Max Y</label>
+                <input type="number" [ngModel]="wd.maxY" (ngModelChange)="updateWorldBound('maxY', $event)" />
+              </div>
+            </div>
+            <span class="hint">
+              Tamanho do mundo: {{ wd.width }} × {{ wd.height }} ({{ activeProfile().calibration.projectionMode === 'mercator' ? 'Projeção WebMercator' : 'Projeção Linear' }})
+            </span>
+          } @else {
+            <button type="button" class="btn-chip" (click)="ensureWorldDimensions()">
+              Configurar Dimensões do Mundo (ex: -2000 a 2000)
+            </button>
+          }
+        </div>
+
         <div class="grid-2 mt-sm">
           <div>
             <label>Diferença ΔX (Arraste)</label>
-            <input type="number" step="0.5" [(ngModel)]="activeProfile().calibration.adjustOffsetX" />
+            <input
+              type="number"
+              step="any"
+              [ngModel]="activeProfile().calibration.adjustOffsetX"
+              (ngModelChange)="updateCalibrationField('adjustOffsetX', $event)"
+            />
           </div>
           <div>
             <label>Diferença ΔY (Arraste)</label>
-            <input type="number" step="0.5" [(ngModel)]="activeProfile().calibration.adjustOffsetY" />
+            <input
+              type="number"
+              step="any"
+              [ngModel]="activeProfile().calibration.adjustOffsetY"
+              (ngModelChange)="updateCalibrationField('adjustOffsetY', $event)"
+            />
           </div>
           <div>
             <label>Escala X</label>
-            <input type="number" step="0.01" [(ngModel)]="activeProfile().calibration.scaleX" />
+            <input
+              type="number"
+              step="any"
+              [ngModel]="activeProfile().calibration.scaleX"
+              (ngModelChange)="updateCalibrationField('scaleX', $event)"
+            />
           </div>
           <div>
             <label>Escala Y</label>
-            <input type="number" step="0.01" [(ngModel)]="activeProfile().calibration.scaleY" />
+            <input
+              type="number"
+              step="any"
+              [ngModel]="activeProfile().calibration.scaleY"
+              (ngModelChange)="updateCalibrationField('scaleY', $event)"
+            />
           </div>
         </div>
-        <div class="row mt-sm">
-          <button type="button" class="btn-secondary" (click)="captureMemoryPointAsBase()">
-            Capturar Base
+        <div class="preset-grid mt-sm">
+          <button
+            type="button"
+            class="btn-secondary"
+            title="Fixa o ponto atual como pivô para que editar a Escala não desloque o pino"
+            (click)="captureMemoryPointAsBase()"
+          >
+            Capturar Base (1º Ponto)
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            title="Após andar e arrastar o pino para sua nova posição real, calcula Escala X/Y automaticamente"
+            (click)="calibrateScaleFromSecondPoint()"
+          >
+            Calibrar 2º Ponto
+          </button>
+          <button
+            type="button"
+            class="btn-chip"
+            title="Reduz a velocidade de deslocamento no mapa pela metade mantendo a posição atual"
+            (click)="multiplyCalibrationScale(0.5)"
+          >
+            Escala ÷2
+          </button>
+          <button
+            type="button"
+            class="btn-chip"
+            title="Dobra a velocidade de deslocamento no mapa mantendo a posição atual"
+            (click)="multiplyCalibrationScale(2)"
+          >
+            Escala ×2
           </button>
           <button type="button" class="btn-primary" (click)="plotTestMarkerOnMap()">
             Plotar no Centro
@@ -605,27 +807,105 @@
 
       <!-- Alertas de Proximidade -->
       <section class="card">
-        <h3>Alertas de Proximidade</h3>
+        <div class="card-head-row">
+          <h3>Alertas de Proximidade</h3>
+          <span
+            class="badge-tag"
+            [class.muted-tag]="!activeProfile().alerts.enableProximityAlerts"
+          >
+            {{ activeProfile().alerts.enableProximityAlerts ? 'Raio Ativo (' + activeProfile().alerts.radiusPx + 'px)' : 'Inativo' }}
+          </span>
+        </div>
+
         <label class="checkbox-row">
-          <input type="checkbox" [(ngModel)]="activeProfile().alerts.enableProximityAlerts" />
+          <input
+            type="checkbox"
+            [ngModel]="activeProfile().alerts.enableProximityAlerts"
+            (ngModelChange)="updateAlertEnabled($event)"
+          />
           <span>Alertar marcações de eventos próximo ao jogador</span>
         </label>
+
         <label class="checkbox-row">
-          <input type="checkbox" [(ngModel)]="activeProfile().alerts.onlyActiveMarkers" />
+          <input
+            type="checkbox"
+            [ngModel]="activeProfile().alerts.onlyActiveMarkers"
+            (ngModelChange)="updateAlertOnlyActive($event)"
+          />
           <span>Validar apenas marcações ativas</span>
         </label>
-        <div class="grid-2 mt-sm">
-          <div>
+
+        <div class="radius-control-box mt-sm">
+          <div class="row window-picker-head">
             <label>Raio de validação (px)</label>
             <input
               type="number"
+              class="w-port"
               min="10"
               max="400"
               step="5"
-              [(ngModel)]="activeProfile().alerts.radiusPx"
+              [ngModel]="activeProfile().alerts.radiusPx"
+              (ngModelChange)="updateAlertRadius($event)"
             />
           </div>
+          <input
+            type="range"
+            class="radius-slider"
+            min="15"
+            max="350"
+            step="5"
+            [ngModel]="activeProfile().alerts.radiusPx"
+            (ngModelChange)="updateAlertRadius($event)"
+          />
+          <span class="hint">
+            @if (activeProfile().alerts.enableProximityAlerts) {
+              Círculo semitransparente exibido ao redor do ícone no mapa ({{ activeProfile().alerts.radiusPx * 2 }}px de diâmetro).
+            } @else {
+              Ative a opção acima para exibir o raio de verificação no mapa e monitorar itens próximos.
+            }
+          </span>
         </div>
+
+        @if (activeProfile().alerts.enableProximityAlerts) {
+          <div class="nearby-status-box">
+            @if (nearbyMarkers().length > 0) {
+              <div class="row window-picker-head">
+                <span class="nearby-box-title">
+                  Itens detectados no raio ({{ nearbyMarkers().length }}):
+                </span>
+                @if (nearbyMarkers().length > 1) {
+                  <span class="hint">Rotação fade 10s</span>
+                }
+              </div>
+              <div class="nearby-list">
+                @for (item of nearbyMarkers(); track item.id) {
+                  <div
+                    class="nearby-row"
+                    [class.active-carousel]="activeProximityMarker()?.id === item.id"
+                    [style.borderLeftColor]="item.color || '#facc15'"
+                  >
+                    <div class="nearby-row-main">
+                      <span
+                        class="nearby-dot"
+                        [style.background]="item.color || '#facc15'"
+                      ></span>
+                      <strong class="truncate">{{ item.label }}</strong>
+                    </div>
+                    <span class="nearby-dist">{{ item.distancePx }}px</span>
+                  </div>
+                }
+              </div>
+            } @else if (!hasPlottedMarker() && !projectedPosition()) {
+              <span class="hint">
+                Plote o ícone no mapa ou inicie a leitura ao vivo para visualizar o raio e verificar proximidade.
+              </span>
+            } @else {
+              <span class="hint">
+                Nenhum item próximo detectado dentro de {{ activeProfile().alerts.radiusPx }}px.
+              </span>
+            }
+          </div>
+        }
       </section>
     </aside>
   }
@@ -645,6 +925,39 @@
       <button type="button" class="toast-close" aria-label="Fechar alerta" (click)="dismissToast()">
         ×
       </button>
+    </div>
+  } @else if (!isDesktop && activeProfile().alerts.enableProximityAlerts && activeProximityMarker(); as webItem) {
+    @if (!webProximityDismissed()) {
+      <div
+        class="toast-bottom proximity-banner-web"
+        role="status"
+        [style.borderColor]="webItem.color || '#facc15'"
+      >
+        <div class="proximity-banner-body" [class.fading]="proximityPillFading()">
+          <span class="nearby-dot" [style.background]="webItem.color || '#facc15'"></span>
+          <span>Item próximo: {{ webItem.label }} ({{ webItem.distancePx }}px)</span>
+          @if (nearbyMarkers().length > 1) {
+            <span class="nearby-more">+{{ nearbyMarkers().length - 1 }} no raio</span>
+          }
+        </div>
+        <button
+          type="button"
+          class="toast-close"
+          aria-label="Fechar alerta de proximidade"
+          (click)="dismissWebProximityBanner()"
+        >
+          ×
+        </button>
+      </div>
+    }
+  }
+
+  @if (isDraggingJson()) {
+    <div class="json-drop-overlay">
+      <div class="json-drop-box">
+        <strong>Solte o arquivo .json aqui</strong>
+        <span>Importa automaticamente o Preset de Ponteiro / Hash do jogo (ou Histórico) e adiciona à lista.</span>
+      </div>
     </div>
   }
 </div>

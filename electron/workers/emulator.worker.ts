@@ -4,17 +4,9 @@ import { MemoryScanner, ScanCondition } from '../adapters/memory-scanner';
 import { Pcsx2PineAdapter } from '../adapters/pcsx2-pine.adapter';
 import { RetroArchUdpAdapter } from '../adapters/retroarch-udp.adapter';
 import { WsBroadcaster } from '../adapters/ws-broadcaster';
-
-interface MemoryPollConfig {
-  addressHex: string;
-  isPointer: boolean;
-  offsetX: string;
-  offsetY: string;
-  offsetZ: string;
-  offsetAngle?: string;
-  dataType: 'float32' | 'int32';
-  pollIntervalMs: number;
-}
+import { MemoryPollConfig } from '../resolvers/base-resolver';
+import { selectTelemetryResolver } from '../resolvers/registry';
+import { parseHex } from '../resolvers/shared-memory.utils';
 
 interface WorkerRequest {
   requestId?: string;
@@ -36,18 +28,6 @@ function post(type: string, payload?: unknown, requestId?: string): void {
   parentPort?.postMessage({ type, payload, requestId });
 }
 
-function parseHex(hexStr: string | undefined): number {
-  if (!hexStr) {
-    return 0;
-  }
-  const clean = hexStr.trim();
-  if (!clean) {
-    return 0;
-  }
-  const n = parseInt(clean, clean.toLowerCase().startsWith('0x') ? 16 : 10);
-  return Number.isNaN(n) ? 0 : n;
-}
-
 function stopPolling(): void {
   if (pollTimer) {
     clearInterval(pollTimer);
@@ -59,6 +39,7 @@ function stopPolling(): void {
 function startPolling(config: MemoryPollConfig): void {
   stopPolling();
   const interval = Math.max(40, Number(config.pollIntervalMs) || 80);
+  const resolver = selectTelemetryResolver(config);
 
   pollTimer = setInterval(async () => {
     if (pollInFlight || !activeAdapter) {
@@ -66,34 +47,16 @@ function startPolling(config: MemoryPollConfig): void {
     }
     pollInFlight = true;
     try {
-      const baseInput = parseHex(config.addressHex);
-      let baseAddr = baseInput;
-      if (config.isPointer) {
-        const deref = await activeAdapter.readUint32(baseInput);
-        if (!deref) {
-          return;
-        }
-        baseAddr = deref;
-      }
-
-      const xAddr = (baseAddr + parseHex(config.offsetX)) >>> 0;
-      const yAddr = (baseAddr + parseHex(config.offsetY)) >>> 0;
-      const zAddr = (baseAddr + parseHex(config.offsetZ)) >>> 0;
-
-      const [x, y, z] = await Promise.all([
-        activeAdapter.readFloat32(xAddr),
-        activeAdapter.readFloat32(yAddr),
-        activeAdapter.readFloat32(zAddr)
-      ]);
-
-      if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) {
+      const resolved = await resolver.resolve(activeAdapter, config);
+      if (!resolved) {
         return;
       }
 
       const telemetry = {
-        x,
-        y,
-        z: z ?? undefined,
+        x: resolved.x,
+        y: resolved.y,
+        z: resolved.z,
+        angle: resolved.angle,
         gameId: currentGameId,
         emulator: activeAdapter.kind,
         timestamp: Date.now()

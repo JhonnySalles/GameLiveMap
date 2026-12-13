@@ -34,6 +34,7 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
         emulator: 'retroarch',
         gameId: parsed.gameId,
         gameTitle: parsed.gameTitle,
+        gameHash: parsed.gameHash,
         warning:
           'RetroArch conectado, mas READ_CORE_MEMORY retornou erro/-1. Carregue um jogo com um core compatível com leitura de memória.'
       };
@@ -44,7 +45,8 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
       memoryValid: true,
       emulator: 'retroarch',
       gameId: parsed.gameId,
-      gameTitle: parsed.gameTitle
+      gameTitle: parsed.gameTitle,
+      gameHash: parsed.gameHash
     };
   }
 
@@ -59,14 +61,15 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
     }
   }
 
-  private parseStatus(raw: string): { gameId?: string; gameTitle?: string } {
-    // Ex: GET_STATUS PLAYING PlayStation 2,SLUS-20062,crc32=...
+  private parseStatus(raw: string): { gameId?: string; gameTitle?: string; gameHash?: string } {
+    // Ex: GET_STATUS PLAYING PlayStation 2,SLUS-20062,crc32=5e115fb6
     const trimmed = raw.trim();
     const parts = trimmed.split(' ').slice(2).join(' ').split(',');
     const gameTitle = parts[1]?.trim();
-    const crcPart = parts.find((p) => p.includes('crc32='));
-    const gameId = gameTitle || (crcPart ? crcPart.replace('crc32=', '').trim() : undefined);
-    return { gameId, gameTitle };
+    const crcPart = parts.find((p) => p.toLowerCase().includes('crc32='));
+    const gameHash = crcPart ? crcPart.replace(/.*crc32=/i, '').trim().toLowerCase() : undefined;
+    const gameId = gameTitle || gameHash;
+    return { gameId, gameTitle, gameHash };
   }
 
   private sendCommand(command: string, timeoutMs = 1200): Promise<string | null> {

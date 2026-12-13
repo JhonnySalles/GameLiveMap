@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "gtasa-ps2-usa-slus20946-v103",
+  "title": "Grand Theft Auto - San Andreas",
+  "gameId": "SLUS-20946",
+  "version": "1.03",
+  "platform": "PS2",
+  "emulator": "pcsx2",
+  "hashes": {
+    "pcsx2Uuid": "399a49ca",
+    "crc32": "399a49ca",
+    "elfName": "SLUS_209.46",
+    "elfMd5": "8dfdaa1be5429b1b4cfd8b382ccc080f",
+    "elfSha1": "f5f1965481d93dc1ff9d25a09ccc3fab0bede3bf",
+    "raMd5": "fe8b1b6c64c24e7eaaef6de8af1aeb9e"
+  },
+  "memoryConfig": {
+    "resolverType": "gtasa-renderware",
+    "addressHex": "0x007095D0",
+    "isPointer": true,
+    "matrixPointerOffset": "0x14",
+    "offsetX": "0x30",
+    "offsetY": "0x34",
+    "offsetZ": "0x38",
+    "offsetAngle": "",
+    "offsetForwardX": "0x10",
+    "offsetForwardY": "0x14",
+    "fallbackPosOffsetX": "0x04",
+    "fallbackPosOffsetY": "0x08",
+    "fallbackPosOffsetZ": "0x0C",
+    "fallbackAngleOffset": "0x10",
+    "inVehicleFlagOffset": "0x4A5",
+    "inVehicleFlagMask": 1,
+    "vehiclePointerOffset": "0x5CC",
+    "remotePointerAddressHex": "0x0070967C",
+    "dataType": "float32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": -3000,
+    "maxX": 3000,
+    "minY": -3000,
+    "maxY": 3000,
+    "width": 6000,
+    "height": 6000,
+    "tileGrid": {
+      "cols": 12,
+      "rows": 12,
+      "tileSize": 500
+    },
+    "landmarks": [
+      {
+        "name": "The Four Dragons Casino — Las Venturas (Entrada)",
+        "x": 2027.043,
+        "y": 996.058,
+        "z": 10.813
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto-san-andreas/maps/san-andreas",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — San Andreas",
+      "url": "https://mapgenie.io/grand-theft-auto-san-andreas/maps/san-andreas",
+      "autoFitToMapBounds": true
+    }
+  ],
+  "notes": "Ponteiro CWorld::Players[0].m_pPed (0x007095D0) -> CPlaceable::m_matrix (+0x14) de 2 níveis com fallback CSimpleTransform (+0x04), bitmask de veículo (*(ped+0x4A5) & 0x01) -> *(ped+0x5CC), RC 0x0070967C e grade CRadar 12x12 de 500x500 (-3000 a +3000)."
+}
+

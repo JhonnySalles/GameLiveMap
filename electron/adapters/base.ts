@@ -5,6 +5,8 @@ export interface AdapterStatus {
   emulator: 'pcsx2' | 'retroarch' | 'none';
   gameId?: string;
   gameTitle?: string;
+  gameHash?: string;
+  gameVersion?: string;
 }
 
 export interface EmulatorAdapter {

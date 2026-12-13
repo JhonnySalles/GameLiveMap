@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "gtalcs-ps2-pal-sles54135",
+  "title": "Grand Theft Auto - Liberty City Stories",
+  "gameId": "SLES-54135",
+  "version": "1.01",
+  "platform": "PS2",
+  "emulator": "pcsx2",
+  "hashes": {
+    "elfName": "SLES_541.35",
+    "elfMd5": "20653ed509e5b8f10e33771732cd9024",
+    "elfSha1": "88fa33fd6841ce3dad14c6526ed9376c2b7cb513",
+    "raMd5": "557bd156232ce2589d133216e273e92a"
+  },
+  "memoryConfig": {
+    "resolverType": "gtalcs-renderware",
+    "addressHex": "0x00409040",
+    "isPointer": true,
+    "matrixPointerOffset": "",
+    "offsetX": "0x30",
+    "offsetY": "0x34",
+    "offsetZ": "0x38",
+    "offsetAngle": "",
+    "offsetForwardX": "0x10",
+    "offsetForwardY": "0x14",
+    "inVehicleFlagOffset": "0x538",
+    "inVehicleFlagMask": 255,
+    "vehiclePointerOffset": "0x534",
+    "remotePointerAddressHex": "0x00409044",
+    "dataType": "float32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": -2000,
+    "maxX": 2000,
+    "minY": -2000,
+    "maxY": 2000,
+    "width": 4000,
+    "height": 4000,
+    "tileGrid": {
+      "cols": 8,
+      "rows": 8,
+      "tileSize": 500
+    },
+    "landmarks": [
+      {
+        "name": "Saint Mark's — Portland (Início / Esconderijo)",
+        "x": 1170.0,
+        "y": -600.0,
+        "z": 25.0
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Liberty City",
+      "url": "https://mapgenie.io/grand-theft-auto-3/maps/liberty-city",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "jeanropke",
+      "name": "JeanRopke — GTA LCS Interactive Map",
+      "url": "https://jeanropke.github.io/GTALCSMap/",
+      "autoFitToMapBounds": true
+    }
+  ],
+  "notes": "Ponteiro estático CWorld::Players[0].m_pPed (0x00409040) na engine Rockstar Leeds PS2 (SLES_541.35 v1.01 PAL) com CMatrix inline (+0x30/+0x34/+0x38 e forward +0x10/+0x14), redirecionamento automático de veículo uint32 (+0x538 -> +0x534 e RC 0x00409044) e grade CRadar 8x8 de 500x500 (-2000 a +2000)."
+}
+

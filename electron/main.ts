@@ -72,6 +72,13 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
+  // Evita que soltar um arquivo .json na janela navegue o Electron para file://...
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    if (navUrl.startsWith('file://') && navUrl.toLowerCase().endsWith('.json')) {
+      event.preventDefault();
+    }
+  });
+
   if (isDev) {
     void mainWindow.loadURL('http://localhost:4200');
   } else {
@@ -88,6 +95,48 @@ function createWindow(): void {
 
 function getProfilesPath(): string {
   return path.join(app.getPath('userData'), 'profiles-history.json');
+}
+
+function getUserPresetsDir(): string {
+  const dir = path.join(app.getPath('userData'), 'game-presets');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function getBuiltinPresetsDirs(): string[] {
+  return [
+    path.join(__dirname, '..', 'dist', 'gamelivemap', 'browser', 'assets', 'game-presets'),
+    path.join(__dirname, '..', 'public', 'assets', 'game-presets')
+  ];
+}
+
+function readPresetsFromDir(dirPath: string, source: 'builtin' | 'user'): Record<string, unknown>[] {
+  if (!fs.existsSync(dirPath)) {
+    return [];
+  }
+  const out: Record<string, unknown>[] = [];
+  for (const entry of fs.readdirSync(dirPath)) {
+    if (!entry.toLowerCase().endsWith('.json')) {
+      continue;
+    }
+    const fullPath = path.join(dirPath, entry);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string' && parsed.memoryConfig) {
+        out.push({
+          ...parsed,
+          id: String(parsed.id || path.basename(entry, '.json')),
+          source,
+          fileName: entry
+        });
+      }
+    } catch {
+      // Ignora JSON inválido na pasta
+    }
+  }
+  return out;
 }
 
 function resolveIconDataUrl(iconFileName?: string): string | undefined {
@@ -128,9 +177,31 @@ ipcMain.handle('map:show-toast', (_event, message: string, borderColor?: string)
   return mapViewManager?.showToast(message, borderColor) ?? false;
 });
 ipcMain.handle(
+  'map:set-proximity-banner',
+  (
+    _event,
+    payload: {
+      visible: boolean;
+      id?: string;
+      label?: string;
+      distancePx?: number;
+      extraCount?: number;
+      borderColor?: string | null;
+    }
+  ) => {
+    return mapViewManager?.setProximityBanner(payload) ?? false;
+  }
+);
+ipcMain.handle(
   'map:find-nearby-markers',
   (_event, payload: { mapX: number; mapY: number; radiusPx: number; onlyActive: boolean }) => {
     return mapViewManager?.findNearbyMarkers(payload) ?? [];
+  }
+);
+ipcMain.handle(
+  'map:set-proximity-radius',
+  (_event, payload: { visible: boolean; radiusPx: number; activeColor?: string | null }) => {
+    return mapViewManager?.setProximityRadius(payload) ?? false;
   }
 );
 ipcMain.handle('map:set-drawer-width', (_event, widthPx: number) => {
@@ -147,6 +218,9 @@ ipcMain.handle(
       angle?: number;
       iconFileName?: string;
       anchorBottom?: boolean;
+      radiusVisible?: boolean;
+      radiusPx?: number;
+      radiusColor?: string;
     }
   ) => {
     return mapViewManager?.updateMarker({
@@ -154,7 +228,10 @@ ipcMain.handle(
       mapY: payload.mapY,
       angle: payload.angle,
       iconDataUrl: resolveIconDataUrl(payload.iconFileName),
-      anchorBottom: payload.anchorBottom
+      anchorBottom: payload.anchorBottom,
+      radiusVisible: payload.radiusVisible,
+      radiusPx: payload.radiusPx,
+      radiusColor: payload.radiusColor
     }) ?? false;
   }
 );
@@ -169,15 +246,36 @@ ipcMain.handle(
 );
 ipcMain.handle(
   'map:plot-test-marker',
-  (_event, payload: { iconFileName: string; anchorBottom?: boolean }) => {
+  (
+    _event,
+    payload: {
+      iconFileName: string;
+      anchorBottom?: boolean;
+      radiusVisible?: boolean;
+      radiusPx?: number;
+    }
+  ) => {
     const iconDataUrl = resolveIconDataUrl(payload.iconFileName) ?? '';
-    return mapViewManager?.plotTestMarker({ iconDataUrl, anchorBottom: payload.anchorBottom }) ?? false;
+    return (
+      mapViewManager?.plotTestMarker({
+        iconDataUrl,
+        anchorBottom: payload.anchorBottom,
+        radiusVisible: payload.radiusVisible,
+        radiusPx: payload.radiusPx
+      }) ?? false
+    );
   }
 );
 
 ipcMain.on('glm:marker-dragged', (_event, pos: { mapX: number; mapY: number }) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('map:marker-dragged', pos);
+  }
+});
+
+ipcMain.on('glm:proximity-recheck', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('map:proximity-recheck');
   }
 });
 
@@ -356,7 +454,59 @@ ipcMain.handle('storage:load-profiles', () => {
   }
 });
 
+ipcMain.handle('presets:list', () => {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const builtinDir of getBuiltinPresetsDirs()) {
+    for (const preset of readPresetsFromDir(builtinDir, 'builtin')) {
+      const id = String(preset['id']);
+      if (!byId.has(id)) {
+        byId.set(id, preset);
+      }
+    }
+  }
+  // Presets na pasta do usuário sobrescrevem builtin de mesmo id
+  for (const preset of readPresetsFromDir(getUserPresetsDir(), 'user')) {
+    byId.set(String(preset['id']), preset);
+  }
+  return [...byId.values()];
+});
+
+ipcMain.handle('presets:save', (_event, preset: Record<string, unknown>) => {
+  if (!preset || typeof preset !== 'object' || typeof preset['title'] !== 'string') {
+    return { ok: false, error: 'Preset JSON inválido.' };
+  }
+  const rawName = String(preset['gameId'] || preset['id'] || preset['title'] || `preset-${Date.now()}`);
+  const safeBase = rawName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const fileName = safeBase.toLowerCase().endsWith('.json') ? safeBase : `${safeBase}.json`;
+  const targetPath = path.join(getUserPresetsDir(), fileName);
+  const toWrite = { ...preset };
+  delete toWrite['source'];
+  delete toWrite['fileName'];
+  fs.writeFileSync(targetPath, JSON.stringify(toWrite, null, 2), 'utf8');
+  return { ok: true, fileName, folderPath: getUserPresetsDir() };
+});
+
+ipcMain.handle('presets:delete', (_event, fileName: string) => {
+  const safe = path.basename(fileName || '');
+  if (!safe.toLowerCase().endsWith('.json')) {
+    return false;
+  }
+  const fullPath = path.join(getUserPresetsDir(), safe);
+  if (fs.existsSync(fullPath)) {
+    fs.unlinkSync(fullPath);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle('presets:open-folder', async () => {
+  const dir = getUserPresetsDir();
+  await shell.openPath(dir);
+  return dir;
+});
+
 app.whenReady().then(() => {
+  getUserPresetsDir();
   startEmulatorWorker();
   createWindow();
 

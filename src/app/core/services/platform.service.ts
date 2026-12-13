@@ -1,9 +1,11 @@
 import { Injectable, signal } from '@angular/core';
 import { Capacitor } from '@capacitor/core';
 import { GameProfile } from '../models/game-profile.model';
+import { GamePresetManifest } from '../models/game-preset.model';
 import {
   EmulatorConnectionStatus,
   EmulatorType,
+  MapGeoBounds,
   MemoryConfig,
   PlayerTelemetry,
   ScanCondition,
@@ -31,6 +33,7 @@ export interface MapEngineInfo {
   detected: boolean;
   engine: 'leaflet' | 'mapbox' | 'none';
   center?: { mapX: number; mapY: number };
+  mapBounds?: MapGeoBounds;
   diagnostic?: string;
 }
 
@@ -49,12 +52,26 @@ export interface DesktopBridge {
   getMapEngineInfo: () => Promise<MapEngineInfo>;
   openMapDevTools: () => Promise<boolean>;
   showMapToast: (message: string, borderColor?: string) => Promise<boolean>;
+  setMapProximityBanner?: (payload: {
+    visible: boolean;
+    id?: string;
+    label?: string;
+    distancePx?: number;
+    extraCount?: number;
+    borderColor?: string | null;
+  }) => Promise<boolean>;
+  onMapProximityBannerDismissed?: (cb: () => void) => void;
   findNearbyMarkers: (payload: {
     mapX: number;
     mapY: number;
     radiusPx: number;
     onlyActive: boolean;
   }) => Promise<NearbyMapMarker[]>;
+  setMapProximityRadius: (payload: {
+    visible: boolean;
+    radiusPx: number;
+    activeColor?: string | null;
+  }) => Promise<boolean>;
   setDrawerWidth: (widthPx: number) => Promise<void>;
   centerMapOnPlayer: () => Promise<boolean>;
   updateMapMarker: (payload: {
@@ -63,10 +80,19 @@ export interface DesktopBridge {
     angle?: number;
     iconFileName?: string;
     anchorBottom?: boolean;
+    radiusVisible?: boolean;
+    radiusPx?: number;
+    radiusColor?: string;
   }) => Promise<boolean>;
   setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<void>;
-  plotTestMarker: (payload: { iconFileName: string; anchorBottom?: boolean }) => Promise<boolean>;
+  plotTestMarker: (payload: {
+    iconFileName: string;
+    anchorBottom?: boolean;
+    radiusVisible?: boolean;
+    radiusPx?: number;
+  }) => Promise<boolean>;
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => void;
+  onMapProximityRecheck?: (cb: () => void) => void;
   onMapEngineInfo: (cb: (info: MapEngineInfo) => void) => void;
   onMapUrlChanged: (cb: (url: string) => void) => void;
   // Emulador / Worker / Storage
@@ -90,6 +116,10 @@ export interface DesktopBridge {
   onWorkerEvent: (callback: (event: { type: string; payload?: unknown }) => void) => void;
   saveProfiles: (profiles: GameProfile[]) => Promise<void>;
   loadProfiles: () => Promise<GameProfile[]>;
+  listGamePresets: () => Promise<GamePresetManifest[]>;
+  saveGamePreset: (preset: GamePresetManifest) => Promise<{ ok: boolean; fileName?: string; folderPath?: string; error?: string }>;
+  deleteGamePreset: (fileName: string) => Promise<boolean>;
+  openGamePresetsFolder: () => Promise<string>;
 }
 
 declare global {

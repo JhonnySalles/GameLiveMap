@@ -5,8 +5,10 @@ const IPC_OK = 0x00;
 const MSG_READ8 = 0x00;
 const MSG_READ32 = 0x02;
 const MSG_VERSION = 0x08;
-const MSG_TITLE = 0x0a;
-const MSG_ID = 0x0b;
+const MSG_TITLE = 0x0b;
+const MSG_ID = 0x0c;
+const MSG_UUID = 0x0d;
+const MSG_GAME_VERSION = 0x0e;
 
 export class Pcsx2PineAdapter implements EmulatorAdapter {
   readonly kind = 'pcsx2' as const;
@@ -44,8 +46,10 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
     }
 
     try {
-      const gameId = await this.readStringCommand(MSG_ID);
       const gameTitle = await this.readStringCommand(MSG_TITLE);
+      const gameId = await this.readStringCommand(MSG_ID);
+      const gameHash = await this.readStringCommand(MSG_UUID);
+      const gameVersion = await this.readStringCommand(MSG_GAME_VERSION);
       const testRead = await this.readBytes(0x00000000, 4);
 
       if (!testRead) {
@@ -56,6 +60,8 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
           emulator: 'pcsx2',
           gameId: gameId || undefined,
           gameTitle: gameTitle || undefined,
+          gameHash: gameHash ? gameHash.toLowerCase() : undefined,
+          gameVersion: gameVersion || undefined,
           warning:
             'PCSX2 conectado, mas a leitura de memória falhou. Verifique se há um jogo em execução.'
         };
@@ -66,7 +72,9 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
         memoryValid: true,
         emulator: 'pcsx2',
         gameId: gameId || undefined,
-        gameTitle: gameTitle || undefined
+        gameTitle: gameTitle || undefined,
+        gameHash: gameHash ? gameHash.toLowerCase() : undefined,
+        gameVersion: gameVersion || undefined
       };
     } catch (err) {
       await this.disconnect();

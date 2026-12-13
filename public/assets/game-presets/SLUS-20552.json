@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "gtavc-ps2-usa-slus20552",
+  "title": "Grand Theft Auto - Vice City",
+  "gameId": "SLUS-20552",
+  "version": "3.00",
+  "platform": "PS2",
+  "emulator": "pcsx2",
+  "hashes": {
+    "pcsx2Uuid": "248e6126",
+    "crc32": "248e6126",
+    "elfName": "SLUS_205.52",
+    "elfMd5": "b3a3395962705a55496c67741105c6f8",
+    "elfSha1": "ec3c59c616d361a7cabafcf5db4d8aa3fa729df5",
+    "raMd5": "d1957288756ba9b96d3bc501f66981a4"
+  },
+  "memoryConfig": {
+    "resolverType": "gtavc-renderware",
+    "addressHex": "0x005D13C0",
+    "isPointer": true,
+    "matrixPointerOffset": "",
+    "offsetX": "0x30",
+    "offsetY": "0x34",
+    "offsetZ": "0x38",
+    "offsetAngle": "",
+    "offsetForwardX": "0x10",
+    "offsetForwardY": "0x14",
+    "inVehicleFlagOffset": "0x3C0",
+    "inVehicleFlagMask": 255,
+    "vehiclePointerOffset": "0x3BC",
+    "remotePointerAddressHex": "0x005D13C4",
+    "dataType": "float32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": -2000,
+    "maxX": 2000,
+    "minY": -2000,
+    "maxY": 2000,
+    "width": 4000,
+    "height": 4000,
+    "tileGrid": {
+      "cols": 8,
+      "rows": 8,
+      "tileSize": 500
+    },
+    "landmarks": [
+      {
+        "name": "Início (MAIN.SCM) — Ocean / Washington Beach",
+        "x": 83.0,
+        "y": -849.8,
+        "z": 9.3
+      },
+      {
+        "name": "Washington Beach (Zona beach2)",
+        "x": 668.3,
+        "y": -646.5,
+        "z": 10.0
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto-vice-city/maps/vice-city",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Vice City",
+      "url": "https://mapgenie.io/grand-theft-auto-vice-city/maps/vice-city",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "jeanropke",
+      "name": "JeanRopke — GTA Vice City Interactive Map",
+      "url": "https://jeanropke.github.io/GTAVCMap/",
+      "autoFitToMapBounds": true
+    }
+  ],
+  "notes": "Ponteiro estático CWorld::Players[0].m_pPed (0x005D13C0) com CMatrix inline (+0x30/+0x34/+0x38 e forward +0x10/+0x14), suporte automático a veículos (+0x3C0/+0x3BC e RC 0x005D13C4) e grade CRadar 8x8 de 500x500 (-2000 a +2000)."
+}
+

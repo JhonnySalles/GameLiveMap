@@ -7,6 +7,13 @@ export interface MapEngineInfo {
   detected: boolean;
   engine: 'leaflet' | 'mapbox' | 'none';
   center?: { mapX: number; mapY: number };
+  mapBounds?: {
+    west: number;
+    east: number;
+    south: number;
+    north: number;
+    crsType?: string;
+  };
   diagnostic?: string;
 }
 
@@ -258,7 +265,259 @@ const PAGE_BRIDGE_SCRIPT = `
   let currentIconDataUrl = '';
   let currentAnchorBottom = false;
   let isMarkerDragging = false;
-  let lastLeafletIconKey = '';
+  let lastLeafletAnchorKey = '';
+  let lastMapboxAnchorKey = '';
+
+  let leafletRadiusEl = null;
+  let mapboxRadiusEl = null;
+  let proximityRadiusVisible = false;
+  let proximityRadiusPx = 50;
+  let proximityActiveColor = '';
+
+  const colorNormCache = new Map();
+  const spriteColorCache = new Map();
+  let colorProbeCtx = null;
+  let recheckTimer = null;
+  let cachedMapDataRef = null;
+  let cachedMapDataLocLen = -1;
+  let cachedMapDataIndex = null;
+
+  const IGNORED_GENERIC_LABELS = new Set([
+    'marcacao proxima',
+    'marcação próxima',
+    'evento proximo',
+    'evento próximo',
+    'zoom in',
+    'zoom out',
+    'close',
+    'fechar',
+    'jogador',
+    'jogador (arraste para ajustar)',
+    'my markers',
+    'add marker',
+    'add marker here',
+    'map',
+    'marker',
+    'markers',
+    'points',
+    'symbols',
+    'locations',
+    'icons'
+  ]);
+
+  function sanitizeMarkerLabel(raw) {
+    if (raw === undefined || raw === null) return null;
+    const cleaned = String(raw).replace(/<[^>]*>/g, ' ').replace(/_/g, ' ').replace(/\\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length < 2) return null;
+    if (/^\\d+$/.test(cleaned)) return null;
+    if (IGNORED_GENERIC_LABELS.has(cleaned.toLowerCase())) return null;
+    return cleaned.slice(0, 80);
+  }
+
+  function getMapDataIndex() {
+    try {
+      const md = window.mapData;
+      if (!md || typeof md !== 'object') return null;
+      const rawLocs = md.locations;
+      const locLen = Array.isArray(rawLocs)
+        ? rawLocs.length
+        : rawLocs && typeof rawLocs === 'object'
+          ? Object.keys(rawLocs).length
+          : 0;
+      if (cachedMapDataIndex && cachedMapDataRef === md && cachedMapDataLocLen === locLen) {
+        return cachedMapDataIndex;
+      }
+      const locById = new Map();
+      const locList = [];
+      if (Array.isArray(rawLocs)) {
+        for (let i = 0; i < rawLocs.length; i++) {
+          const item = rawLocs[i];
+          if (!item || typeof item !== 'object') continue;
+          if (item.id !== undefined && item.id !== null) {
+            locById.set(String(item.id), item);
+          }
+          const lat = Number(item.latitude ?? item.lat);
+          const lng = Number(item.longitude ?? item.lng);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            locList.push({ lat: lat, lng: lng, loc: item });
+          }
+        }
+      } else if (rawLocs && typeof rawLocs === 'object') {
+        const vals = Object.values(rawLocs);
+        for (let i = 0; i < vals.length; i++) {
+          const item = vals[i];
+          if (!item || typeof item !== 'object') continue;
+          if (item.id !== undefined && item.id !== null) {
+            locById.set(String(item.id), item);
+          }
+          const lat = Number(item.latitude ?? item.lat);
+          const lng = Number(item.longitude ?? item.lng);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            locList.push({ lat: lat, lng: lng, loc: item });
+          }
+        }
+      }
+
+      const catById = new Map();
+      const rawCats = md.categories;
+      if (Array.isArray(rawCats)) {
+        for (let i = 0; i < rawCats.length; i++) {
+          const c = rawCats[i];
+          if (c && c.id !== undefined && c.id !== null) catById.set(String(c.id), c);
+        }
+      } else if (rawCats && typeof rawCats === 'object') {
+        const entries = Object.entries(rawCats);
+        for (let i = 0; i < entries.length; i++) {
+          const k = entries[i][0];
+          const c = entries[i][1];
+          if (c && typeof c === 'object') {
+            catById.set(String(c.id ?? k), c);
+          }
+        }
+      }
+
+      cachedMapDataRef = md;
+      cachedMapDataLocLen = locLen;
+      cachedMapDataIndex = { md: md, locById: locById, locList: locList, catById: catById };
+      return cachedMapDataIndex;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function scheduleProximityRecheck() {
+    if (!proximityRadiusVisible || !lastPos || isMarkerDragging) return;
+    if (recheckTimer) clearTimeout(recheckTimer);
+    recheckTimer = setTimeout(function() {
+      recheckTimer = null;
+      if (proximityRadiusVisible && lastPos && !isMarkerDragging) {
+        window.postMessage({ source: 'glm-page', type: 'proximity-recheck' }, '*');
+      }
+    }, 220);
+  }
+
+  function ensureMapRecheckBound(map) {
+    if (!map || map.__glmRecheckBound || typeof map.on !== 'function') return;
+    map.__glmRecheckBound = true;
+    try { map.on('zoomend', scheduleProximityRecheck); } catch (_) {}
+    try { map.on('moveend', scheduleProximityRecheck); } catch (_) {}
+  }
+
+  document.addEventListener('click', function() {
+    if (proximityRadiusVisible && lastPos) {
+      scheduleProximityRecheck();
+    }
+  }, true);
+
+  const NAMED_COLOR_OVERRIDES = {
+    burgundy: '#800020',
+    cream: '#fffdd0',
+    emerald: '#50c878',
+    mint: '#3eb489',
+    peach: '#ffcba4',
+    rose: '#ff007f',
+    rust: '#b7410e'
+  };
+
+  function normalizeColor(c) {
+    if (!c || typeof c !== 'string') return null;
+    const key = c.trim().toLowerCase();
+    if (!key || key === 'transparent' || key === 'none' || key === 'inherit' || key === 'currentcolor') {
+      return null;
+    }
+    if (colorNormCache.has(key)) return colorNormCache.get(key);
+    const candidate = NAMED_COLOR_OVERRIDES[key] || key.replace(/_/g, '');
+    try {
+      if (!colorProbeCtx) {
+        const cv = document.createElement('canvas');
+        cv.width = 1;
+        cv.height = 1;
+        colorProbeCtx = cv.getContext('2d');
+      }
+      if (colorProbeCtx) {
+        colorProbeCtx.fillStyle = '#010203';
+        colorProbeCtx.fillStyle = candidate;
+        const parsed = colorProbeCtx.fillStyle;
+        if (parsed && (parsed !== '#010203' || candidate === '#010203')) {
+          if (parsed === '#ffffff' || parsed === '#000000' || parsed === 'rgba(0, 0, 0, 0)') {
+            colorNormCache.set(key, null);
+            return null;
+          }
+          colorNormCache.set(key, parsed);
+          return parsed;
+        }
+      }
+    } catch (_) {}
+    colorNormCache.set(key, null);
+    return null;
+  }
+
+  function applyRadiusElementStyle(el) {
+    if (!el) return;
+    el.style.left = '50%';
+    el.style.top = currentAnchorBottom ? '100%' : '50%';
+    if (!proximityRadiusVisible || !lastPos) {
+      el.style.display = 'none';
+      return;
+    }
+    const radius = Math.max(10, Math.min(600, Number(proximityRadiusPx) || 50));
+    const diameter = radius * 2;
+    const activeCol = proximityActiveColor ? normalizeColor(proximityActiveColor) : null;
+    el.style.display = 'block';
+    el.style.width = diameter + 'px';
+    el.style.height = diameter + 'px';
+    if (activeCol) {
+      el.style.background = 'color-mix(in srgb, ' + activeCol + ' 18%, transparent)';
+      el.style.border = '2px solid color-mix(in srgb, ' + activeCol + ' 78%, transparent)';
+      el.style.boxShadow =
+        '0 0 14px color-mix(in srgb, ' + activeCol + ' 28%, transparent), inset 0 0 14px color-mix(in srgb, ' + activeCol + ' 12%, transparent)';
+    } else {
+      el.style.background = 'rgba(56, 189, 248, 0.13)';
+      el.style.border = '1.5px solid rgba(56, 189, 248, 0.52)';
+      el.style.boxShadow = '0 0 12px rgba(56, 189, 248, 0.16), inset 0 0 12px rgba(56, 189, 248, 0.08)';
+    }
+  }
+
+  function createEmbeddedPinElements() {
+    const wrap = document.createElement('div');
+    wrap.className = 'glm-pin-wrap';
+    wrap.style.cssText = 'position:relative;width:36px;height:36px;overflow:visible;';
+
+    const radiusEl = document.createElement('div');
+    radiusEl.className = 'glm-proximity-radius';
+    radiusEl.style.cssText =
+      'position:absolute;left:50%;top:' + (currentAnchorBottom ? '100%' : '50%') + ';' +
+      'pointer-events:none;user-select:none;border-radius:50%;box-sizing:border-box;' +
+      'transform:translate(-50%,-50%);display:none;z-index:0;' +
+      'transition:width 0.12s ease-out,height 0.12s ease-out,background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease;';
+
+    const imgEl = document.createElement('img');
+    imgEl.className = 'glm-player-img';
+    imgEl.style.cssText =
+      'position:relative;z-index:1;width:36px;height:36px;display:block;pointer-events:none;' +
+      'filter:drop-shadow(0 2px 6px rgba(0,0,0,0.75));';
+    if (currentIconDataUrl) {
+      imgEl.src = currentIconDataUrl;
+    }
+
+    wrap.appendChild(radiusEl);
+    wrap.appendChild(imgEl);
+    applyRadiusElementStyle(radiusEl);
+    return { wrap: wrap, radiusEl: radiusEl, imgEl: imgEl };
+  }
+
+  function syncEmbeddedRadiusElements() {
+    if (leafletMarker && typeof leafletMarker.getElement === 'function') {
+      const root = leafletMarker.getElement();
+      if (root) {
+        root.style.overflow = 'visible';
+        const rEl = root.querySelector ? root.querySelector('.glm-proximity-radius') : null;
+        if (rEl) leafletRadiusEl = rEl;
+      }
+    }
+    if (leafletRadiusEl) applyRadiusElementStyle(leafletRadiusEl);
+    if (mapboxRadiusEl) applyRadiusElementStyle(mapboxRadiusEl);
+  }
 
   function isLeafletMap(o) {
     return !!(
@@ -515,39 +774,74 @@ const PAGE_BRIDGE_SCRIPT = `
 
   function buildLeafletIcon(L, angle) {
     const anchorY = currentAnchorBottom ? 36 : 18;
+    const topPct = currentAnchorBottom ? '100%' : '50%';
+    const radiusStyle =
+      'position:absolute;left:50%;top:' + topPct + ';' +
+      'pointer-events:none;user-select:none;border-radius:50%;box-sizing:border-box;' +
+      'transform:translate(-50%,-50%);display:none;z-index:0;' +
+      'transition:width 0.12s ease-out,height 0.12s ease-out,background 0.2s ease,border-color 0.2s ease,box-shadow 0.2s ease;';
+
+    let visualHtml = '';
     if (currentIconDataUrl) {
-      if (typeof angle === 'number' && !currentAnchorBottom) {
-        const deg = (angle * 180) / Math.PI;
-        return L.divIcon({
-          className: 'glm-player-pin',
-          html: '<img src="' + currentIconDataUrl + '" style="width:36px;height:36px;display:block;transform:rotate(' + deg + 'deg);filter:drop-shadow(0 2px 6px rgba(0,0,0,0.75));" />',
-          iconSize: [36, 36],
-          iconAnchor: [18, anchorY]
-        });
-      }
-      return L.icon({
-        iconUrl: currentIconDataUrl,
-        iconSize: [36, 36],
-        iconAnchor: [18, anchorY],
-        className: 'glm-player-pin'
-      });
+      const rotCss = typeof angle === 'number' && !currentAnchorBottom
+        ? 'transform:rotate(' + ((angle * 180) / Math.PI) + 'deg);'
+        : '';
+      visualHtml =
+        '<img class="glm-player-img" src="' + currentIconDataUrl + '" ' +
+        'style="position:relative;z-index:1;width:36px;height:36px;display:block;pointer-events:none;' +
+        rotCss + 'filter:drop-shadow(0 2px 6px rgba(0,0,0,0.75));" />';
+    } else {
+      visualHtml =
+        '<div class="glm-player-dot" style="position:relative;z-index:1;margin:7px;width:22px;height:22px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 10px rgba(0,0,0,0.75);pointer-events:none;"></div>';
     }
+
     return L.divIcon({
       className: 'glm-player-pin',
-      html: '<div style="width:22px;height:22px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 10px rgba(0,0,0,0.75);"></div>',
-      iconSize: [22, 22],
-      iconAnchor: [11, 11]
+      html:
+        '<div class="glm-pin-wrap" style="position:relative;width:36px;height:36px;overflow:visible;">' +
+        '<div class="glm-proximity-radius" style="' + radiusStyle + '"></div>' +
+        visualHtml +
+        '</div>',
+      iconSize: [36, 36],
+      iconAnchor: [18, anchorY]
     });
+  }
+
+  function syncLeafletMarkerDom(angle) {
+    if (!leafletMarker || typeof leafletMarker.getElement !== 'function') return;
+    const root = leafletMarker.getElement();
+    if (!root) return;
+    root.style.overflow = 'visible';
+    root.style.background = 'transparent';
+    root.style.border = 'none';
+    const img = root.querySelector ? root.querySelector('.glm-player-img') : null;
+    if (img) {
+      if (currentIconDataUrl && img.getAttribute('src') !== currentIconDataUrl) {
+        img.src = currentIconDataUrl;
+      }
+      if (typeof angle === 'number' && !currentAnchorBottom) {
+        img.style.transform = 'rotate(' + ((angle * 180) / Math.PI) + 'deg)';
+      } else {
+        img.style.transform = '';
+      }
+    }
+    const rEl = root.querySelector ? root.querySelector('.glm-proximity-radius') : null;
+    if (rEl) {
+      leafletRadiusEl = rEl;
+      applyRadiusElementStyle(leafletRadiusEl);
+    }
   }
 
   function ensureLeafletMarker(map, pos) {
     const latLng = [pos.mapY, pos.mapX];
+    ensureMapRecheckBound(map);
 
-    // 1. Se window.L estiver acessível, usa L.marker nativo
+    // 1. Se window.L estiver acessível, usa L.marker nativo com divIcon contendo o raio embutido
     if (window.L && typeof window.L.marker === 'function') {
       if (leafletCustomEl) { leafletCustomEl.remove(); leafletCustomEl = null; }
+      const anchorKey = (currentAnchorBottom ? '1' : '0') + '|' + (currentIconDataUrl ? 'img' : 'dot');
       if (!leafletMarker) {
-        lastLeafletIconKey = currentIconDataUrl + '|' + (currentAnchorBottom ? '1' : '0');
+        lastLeafletAnchorKey = anchorKey;
         leafletMarker = window.L.marker(latLng, {
           icon: buildLeafletIcon(window.L, pos.angle),
           draggable: true,
@@ -565,18 +859,12 @@ const PAGE_BRIDGE_SCRIPT = `
         });
       } else {
         leafletMarker.setLatLng(latLng);
-        const iconKey = currentIconDataUrl + '|' + (currentAnchorBottom ? '1' : '0');
-        if (iconKey !== lastLeafletIconKey) {
-          lastLeafletIconKey = iconKey;
+        if (anchorKey !== lastLeafletAnchorKey) {
+          lastLeafletAnchorKey = anchorKey;
           leafletMarker.setIcon(buildLeafletIcon(window.L, pos.angle));
-        } else if (typeof pos.angle === 'number' && !currentAnchorBottom) {
-          const el = leafletMarker.getElement && leafletMarker.getElement();
-          const img = el && el.querySelector ? el.querySelector('img') : null;
-          if (img) {
-            img.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
-          }
         }
       }
+      syncLeafletMarkerDom(pos.angle);
       return true;
     }
 
@@ -597,12 +885,12 @@ const PAGE_BRIDGE_SCRIPT = `
       leafletCustomEl = document.createElement('div');
       leafletCustomEl.className = 'leaflet-marker-icon glm-player-pin';
       leafletCustomEl.style.cssText =
-        'position:absolute;cursor:grab;user-select:none;touch-action:none;margin-left:-18px;margin-top:' +
+        'position:absolute;width:36px;height:36px;overflow:visible;cursor:grab;user-select:none;touch-action:none;margin-left:-18px;margin-top:' +
         (currentAnchorBottom ? '-36px;' : '-18px;');
-      leafletCustomImg = document.createElement('img');
-      leafletCustomImg.style.cssText =
-        'width:36px;height:36px;display:block;pointer-events:none;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.75));';
-      leafletCustomEl.appendChild(leafletCustomImg);
+      const pinDom = createEmbeddedPinElements();
+      leafletRadiusEl = pinDom.radiusEl;
+      leafletCustomImg = pinDom.imgEl;
+      leafletCustomEl.appendChild(pinDom.wrap);
 
       let dragging = false;
       function stopLeafletDrag() {
@@ -650,32 +938,46 @@ const PAGE_BRIDGE_SCRIPT = `
       map.on('move zoom viewreset zoomend', syncLeafletPanePos);
     }
 
-    if (currentIconDataUrl && leafletCustomImg) {
+    leafletCustomEl.style.marginTop = currentAnchorBottom ? '-36px' : '-18px';
+    if (currentIconDataUrl && leafletCustomImg && leafletCustomImg.getAttribute('src') !== currentIconDataUrl) {
       leafletCustomImg.src = currentIconDataUrl;
     }
+    if (leafletCustomImg) {
+      if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+        leafletCustomImg.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
+      } else {
+        leafletCustomImg.style.transform = '';
+      }
+    }
+    applyRadiusElementStyle(leafletRadiusEl);
     syncLeafletPanePos();
     return true;
   }
 
   function ensureMapboxMarker(map, pos) {
+    ensureMapRecheckBound(map);
     const mb = window.mapboxgl || window.maplibregl;
     if (mb && mb.Marker) {
       if (mapboxCustomEl) { mapboxCustomEl.remove(); mapboxCustomEl = null; }
+      const desiredAnchor = currentAnchorBottom ? 'bottom' : 'center';
+      if (mapboxMarker && lastMapboxAnchorKey !== desiredAnchor) {
+        try { mapboxMarker.remove(); } catch (_) {}
+        mapboxMarker = null;
+      }
       if (!mapboxMarker) {
+        lastMapboxAnchorKey = desiredAnchor;
         const container = document.createElement('div');
-        container.style.cursor = 'grab';
-        mapboxImgEl = document.createElement('img');
-        mapboxImgEl.style.width = '36px';
-        mapboxImgEl.style.height = '36px';
-        mapboxImgEl.style.display = 'block';
-        mapboxImgEl.style.filter = 'drop-shadow(0 2px 6px rgba(0,0,0,0.75))';
-        if (currentIconDataUrl) mapboxImgEl.src = currentIconDataUrl;
-        container.appendChild(mapboxImgEl);
+        container.className = 'glm-player-pin';
+        container.style.cssText = 'width:36px;height:36px;overflow:visible;cursor:grab;z-index:3;';
+        const pinDom = createEmbeddedPinElements();
+        mapboxRadiusEl = pinDom.radiusEl;
+        mapboxImgEl = pinDom.imgEl;
+        container.appendChild(pinDom.wrap);
 
         mapboxMarker = new mb.Marker({
           element: container,
           draggable: true,
-          anchor: currentAnchorBottom ? 'bottom' : 'center'
+          anchor: desiredAnchor
         })
           .setLngLat([pos.mapX, pos.mapY])
           .addTo(map);
@@ -691,8 +993,18 @@ const PAGE_BRIDGE_SCRIPT = `
         });
       } else {
         mapboxMarker.setLngLat([pos.mapX, pos.mapY]);
-        if (mapboxImgEl && currentIconDataUrl) mapboxImgEl.src = currentIconDataUrl;
+        if (mapboxImgEl && currentIconDataUrl && mapboxImgEl.getAttribute('src') !== currentIconDataUrl) {
+          mapboxImgEl.src = currentIconDataUrl;
+        }
       }
+      if (mapboxImgEl) {
+        if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+          mapboxImgEl.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
+        } else {
+          mapboxImgEl.style.transform = '';
+        }
+      }
+      applyRadiusElementStyle(mapboxRadiusEl);
       return true;
     }
 
@@ -709,11 +1021,14 @@ const PAGE_BRIDGE_SCRIPT = `
 
     if (!mapboxCustomEl) {
       mapboxCustomEl = document.createElement('div');
-      mapboxCustomEl.className = 'mapboxgl-marker';
-      mapboxCustomEl.style.cssText = 'position:absolute;cursor:grab;user-select:none;touch-action:none;transform:translate(-50%,' + (currentAnchorBottom ? '-100%' : '-50%') + ');z-index:2;';
-      mapboxCustomImg = document.createElement('img');
-      mapboxCustomImg.style.cssText = 'width:36px;height:36px;display:block;pointer-events:none;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.75));';
-      mapboxCustomEl.appendChild(mapboxCustomImg);
+      mapboxCustomEl.className = 'mapboxgl-marker maplibregl-marker glm-player-pin';
+      mapboxCustomEl.style.cssText =
+        'position:absolute;width:36px;height:36px;overflow:visible;cursor:grab;user-select:none;touch-action:none;' +
+        'transform:translate(-50%,' + (currentAnchorBottom ? '-100%' : '-50%') + ');z-index:3;';
+      const pinDom = createEmbeddedPinElements();
+      mapboxRadiusEl = pinDom.radiusEl;
+      mapboxCustomImg = pinDom.imgEl;
+      mapboxCustomEl.appendChild(pinDom.wrap);
 
       let dragging = false;
       function stopMapboxDrag() {
@@ -734,8 +1049,10 @@ const PAGE_BRIDGE_SCRIPT = `
       mapboxCustomEl.addEventListener('pointermove', function(e) {
         if (!dragging) return;
         const rect = canvasContainer.getBoundingClientRect();
-        mapboxCustomEl.style.left = (e.clientX - rect.left) + 'px';
-        mapboxCustomEl.style.top = (e.clientY - rect.top) + 'px';
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        mapboxCustomEl.style.left = px + 'px';
+        mapboxCustomEl.style.top = py + 'px';
       });
       mapboxCustomEl.addEventListener('pointerup', function(e) {
         if (!dragging) return;
@@ -752,13 +1069,153 @@ const PAGE_BRIDGE_SCRIPT = `
 
       canvasContainer.appendChild(mapboxCustomEl);
       map.on('move', syncCustomPos);
+      try { map.on('zoom', syncCustomPos); } catch (_) {}
+      try { map.on('resize', syncCustomPos); } catch (_) {}
     }
 
-    if (currentIconDataUrl && mapboxCustomImg) {
+    mapboxCustomEl.style.transform = 'translate(-50%,' + (currentAnchorBottom ? '-100%' : '-50%') + ')';
+    if (currentIconDataUrl && mapboxCustomImg && mapboxCustomImg.getAttribute('src') !== currentIconDataUrl) {
       mapboxCustomImg.src = currentIconDataUrl;
     }
+    if (mapboxCustomImg) {
+      if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+        mapboxCustomImg.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
+      } else {
+        mapboxCustomImg.style.transform = '';
+      }
+    }
+    applyRadiusElementStyle(mapboxRadiusEl);
     syncCustomPos();
     return true;
+  }
+
+  function parseBoundsLike(b) {
+    if (!b) return null;
+    let west = NaN, east = NaN, south = NaN, north = NaN;
+    try {
+      if (typeof b.getWest === 'function' && typeof b.getEast === 'function') {
+        west = Number(b.getWest());
+        east = Number(b.getEast());
+        south = Number(b.getSouth());
+        north = Number(b.getNorth());
+      } else if (b._southWest && b._northEast) {
+        west = Number(b._southWest.lng);
+        east = Number(b._northEast.lng);
+        south = Number(b._southWest.lat);
+        north = Number(b._northEast.lat);
+      } else if (b._sw && b._ne) {
+        west = Number(b._sw.lng);
+        east = Number(b._ne.lng);
+        south = Number(b._sw.lat);
+        north = Number(b._ne.lat);
+      } else if (Array.isArray(b)) {
+        if (b.length === 4 && typeof b[0] === 'number') {
+          west = Number(b[0]);
+          south = Number(b[1]);
+          east = Number(b[2]);
+          north = Number(b[3]);
+        } else if (b.length === 2 && Array.isArray(b[0]) && Array.isArray(b[1])) {
+          south = Number(b[0][0]);
+          west = Number(b[0][1]);
+          north = Number(b[1][0]);
+          east = Number(b[1][1]);
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    if (![west, east, south, north].every(Number.isFinite)) return null;
+    if (Math.abs(east - west) < 1e-6 || Math.abs(north - south) < 1e-6) return null;
+    return { west, east, south, north };
+  }
+
+  function extractMapBounds(detected) {
+    if (!detected || !detected.map) return undefined;
+    const map = detected.map;
+    try {
+      if (detected.engine === 'leaflet') {
+        const crsCode = (map.options && map.options.crs && map.options.crs.code)
+          ? String(map.options.crs.code)
+          : 'Simple';
+
+        let tileLayer = null;
+        if (map._layers && typeof map._layers === 'object') {
+          const layers = Object.values(map._layers);
+          for (let i = 0; i < layers.length; i++) {
+            const lyr = layers[i];
+            if (lyr && (typeof lyr.getTileUrl === 'function' || lyr._url)) {
+              if (lyr.options && lyr.options.bounds) {
+                const parsed = parseBoundsLike(lyr.options.bounds);
+                if (parsed) return { ...parsed, crsType: crsCode };
+              }
+              if (!tileLayer) tileLayer = lyr;
+            }
+          }
+        }
+
+        if (tileLayer && typeof map.unproject === 'function') {
+          let tileSize = 256;
+          if (tileLayer.options && typeof tileLayer.options.tileSize === 'number') {
+            tileSize = tileLayer.options.tileSize;
+          } else if (typeof tileLayer.getTileSize === 'function') {
+            const sz = tileLayer.getTileSize();
+            if (sz && typeof sz.x === 'number') tileSize = sz.x;
+          }
+          const z0 = (tileLayer.options && typeof tileLayer.options.minNativeZoom === 'number')
+            ? tileLayer.options.minNativeZoom
+            : 0;
+          const worldPx = tileSize * Math.pow(2, Math.max(0, z0));
+          const nw = map.unproject([0, 0], Math.max(0, z0));
+          const se = map.unproject([worldPx, worldPx], Math.max(0, z0));
+          if (nw && se && Number.isFinite(nw.lng) && Number.isFinite(se.lng)) {
+            const unprojBounds = {
+              west: Number(nw.lng),
+              east: Number(se.lng),
+              north: Number(nw.lat),
+              south: Number(se.lat),
+              crsType: crsCode
+            };
+            // Confere se maxBounds restringe a área útil (ex: 0.5x do mundo em MapGenie) ou é grade multi-tile em z=0
+            const maxB = map.options && parseBoundsLike(map.options.maxBounds);
+            if (maxB) {
+              const wRatio = Math.abs(maxB.east - maxB.west) / Math.max(1e-6, Math.abs(unprojBounds.east - unprojBounds.west));
+              if ((wRatio >= 0.05 && wRatio < 0.95) || wRatio > 2.1) {
+                return { ...maxB, crsType: crsCode };
+              }
+            }
+            if (Math.abs(unprojBounds.east - unprojBounds.west) > 1e-6 && Math.abs(unprojBounds.north - unprojBounds.south) > 1e-6) {
+              return unprojBounds;
+            }
+          }
+        }
+
+        if (map.options && map.options.maxBounds) {
+          const parsedMax = parseBoundsLike(map.options.maxBounds);
+          if (parsedMax) return { ...parsedMax, crsType: crsCode };
+        }
+      } else {
+        // MapLibre / Mapbox (WebMercator EPSG:3857)
+        if (typeof map.getStyle === 'function') {
+          const style = map.getStyle();
+          if (style && style.sources && typeof style.sources === 'object') {
+            const srcs = Object.values(style.sources);
+            for (let i = 0; i < srcs.length; i++) {
+              const s = srcs[i];
+              if (s && s.bounds) {
+                const parsedSrc = parseBoundsLike(s.bounds);
+                if (parsedSrc) return { ...parsedSrc, crsType: 'EPSG:3857' };
+              }
+            }
+          }
+        }
+        if (typeof map.getMaxBounds === 'function') {
+          const mb = parseBoundsLike(map.getMaxBounds());
+          if (mb) return { ...mb, crsType: 'EPSG:3857' };
+        }
+        return { west: -180, east: 180, south: -85.051129, north: 85.051129, crsType: 'EPSG:3857' };
+      }
+    } catch (_) {}
+    return undefined;
   }
 
   window.__glmApi = {
@@ -772,15 +1229,17 @@ const PAGE_BRIDGE_SCRIPT = `
         if (!detected) {
           return { detected: false, engine: 'none', diagnostic: buildDiagnostic() };
         }
+        const mapBounds = extractMapBounds(detected);
         try {
           const c = detected.map.getCenter();
           return {
             detected: true,
             engine: detected.engine,
-            center: { mapX: Number(c.lng), mapY: Number(c.lat) }
+            center: { mapX: Number(c.lng), mapY: Number(c.lat) },
+            mapBounds
           };
         } catch (_) {
-          return { detected: true, engine: detected.engine };
+          return { detected: true, engine: detected.engine, mapBounds };
         }
       } catch (err) {
         return {
@@ -794,35 +1253,69 @@ const PAGE_BRIDGE_SCRIPT = `
     updateMarker(p) {
       if (p.iconDataUrl) currentIconDataUrl = p.iconDataUrl;
       if (typeof p.anchorBottom === 'boolean') currentAnchorBottom = p.anchorBottom;
+      if (typeof p.radiusVisible === 'boolean') proximityRadiusVisible = p.radiusVisible;
+      if (typeof p.radiusPx === 'number' && Number.isFinite(p.radiusPx)) proximityRadiusPx = p.radiusPx;
+      if (typeof p.radiusColor === 'string') proximityActiveColor = p.radiusColor;
       if (isMarkerDragging) {
-        lastPos = p;
+        lastPos = { mapX: p.mapX, mapY: p.mapY, angle: p.angle };
         return true;
       }
       const detected = detectMapEngine();
       if (!detected) return false;
-      lastPos = p;
+      lastPos = { mapX: p.mapX, mapY: p.mapY, angle: p.angle };
       if (detected.engine === 'leaflet') {
         return ensureLeafletMarker(detected.map, p);
       }
       return ensureMapboxMarker(detected.map, p);
     },
 
+    setProximityRadius(p) {
+      if (!p || typeof p !== 'object') return false;
+      if (typeof p.visible === 'boolean') proximityRadiusVisible = p.visible;
+      if (typeof p.radiusPx === 'number' && Number.isFinite(p.radiusPx)) {
+        proximityRadiusPx = Math.max(10, Math.min(600, p.radiusPx));
+      }
+      if ('activeColor' in p) {
+        proximityActiveColor = typeof p.activeColor === 'string' ? p.activeColor : '';
+      }
+      const detected = detectMapEngine();
+      if (detected && detected.map) {
+        ensureMapRecheckBound(detected.map);
+      }
+      syncEmbeddedRadiusElements();
+      return !!detected;
+    },
+
     setIcon(p) {
       currentIconDataUrl = p.iconDataUrl || '';
       currentAnchorBottom = !!p.anchorBottom;
+      const detected = detectMapEngine();
       if (leafletMarker && window.L) {
-        lastLeafletIconKey = currentIconDataUrl + '|' + (currentAnchorBottom ? '1' : '0');
-        leafletMarker.setIcon(buildLeafletIcon(window.L, lastPos && lastPos.angle));
+        const anchorKey = (currentAnchorBottom ? '1' : '0') + '|' + (currentIconDataUrl ? 'img' : 'dot');
+        if (anchorKey !== lastLeafletAnchorKey) {
+          lastLeafletAnchorKey = anchorKey;
+          leafletMarker.setIcon(buildLeafletIcon(window.L, lastPos && lastPos.angle));
+        }
+        syncLeafletMarkerDom(lastPos && lastPos.angle);
+      }
+      if (leafletCustomEl) {
+        leafletCustomEl.style.marginTop = currentAnchorBottom ? '-36px' : '-18px';
       }
       if (leafletCustomImg && currentIconDataUrl) {
         leafletCustomImg.src = currentIconDataUrl;
       }
-      if (mapboxImgEl && currentIconDataUrl) {
+      if (mapboxMarker && lastPos && detected && detected.engine === 'mapbox') {
+        ensureMapboxMarker(detected.map, lastPos);
+      } else if (mapboxImgEl && currentIconDataUrl) {
         mapboxImgEl.src = currentIconDataUrl;
+      }
+      if (mapboxCustomEl) {
+        mapboxCustomEl.style.transform = 'translate(-50%,' + (currentAnchorBottom ? '-100%' : '-50%') + ')';
       }
       if (mapboxCustomImg && currentIconDataUrl) {
         mapboxCustomImg.src = currentIconDataUrl;
       }
+      syncEmbeddedRadiusElements();
       return true;
     },
 
@@ -832,7 +1325,12 @@ const PAGE_BRIDGE_SCRIPT = `
       const detected = detectMapEngine();
       if (!detected) return false;
       const c = detected.map.getCenter();
-      return this.updateMarker({ mapX: Number(c.lng), mapY: Number(c.lat) });
+      return this.updateMarker({
+        mapX: Number(c.lng),
+        mapY: Number(c.lat),
+        radiusVisible: p.radiusVisible,
+        radiusPx: p.radiusPx
+      });
     },
 
     centerPlayer() {
@@ -880,14 +1378,29 @@ const PAGE_BRIDGE_SCRIPT = `
       if (!container || !playerPt || !Number.isFinite(playerPt.x) || !Number.isFinite(playerPt.y)) return [];
       const containerRect = container.getBoundingClientRect();
 
-      function normalizeColor(c) {
-        if (!c || typeof c !== 'string') return null;
-        const t = c.trim().toLowerCase();
-        if (!t || t === 'transparent' || t === 'none' || t === 'inherit' || t === 'currentcolor') return null;
-        if (t === 'rgba(0, 0, 0, 0)' || t === 'rgba(0,0,0,0)') return null;
-        if (t === 'rgb(255, 255, 255)' || t === 'rgb(255,255,255)' || t === '#fff' || t === '#ffffff') return null;
-        if (t === 'rgb(0, 0, 0)' || t === 'rgb(0,0,0)' || t === '#000' || t === '#000000') return null;
-        return c.trim();
+      function averageRgbaBytes(data) {
+        if (!data || !data.length) return null;
+        let sr = 0, sg = 0, sb = 0, sCount = 0;
+        let ar = 0, ag = 0, ab = 0, aCount = 0;
+        for (let k = 0; k <= data.length - 4; k += 4) {
+          const a = data[k + 3];
+          if (a <= 85) continue;
+          const dr = data[k], dg = data[k + 1], db = data[k + 2];
+          if ((dr > 238 && dg > 238 && db > 238) || (dr < 18 && dg < 18 && db < 18)) continue;
+          ar += dr; ag += dg; ab += db; aCount++;
+          const maxC = Math.max(dr, dg, db);
+          const minC = Math.min(dr, dg, db);
+          if (maxC - minC >= 28) {
+            sr += dr; sg += dg; sb += db; sCount++;
+          }
+        }
+        if (sCount >= 4) {
+          return 'rgb(' + Math.round(sr / sCount) + ', ' + Math.round(sg / sCount) + ', ' + Math.round(sb / sCount) + ')';
+        }
+        if (aCount > 0) {
+          return 'rgb(' + Math.round(ar / aCount) + ', ' + Math.round(ag / aCount) + ', ' + Math.round(ab / aCount) + ')';
+        }
+        return null;
       }
 
       function extractDomColor(el) {
@@ -901,7 +1414,11 @@ const PAGE_BRIDGE_SCRIPT = `
           const svgShape = el.querySelector('svg path, svg circle, svg rect, svg polygon');
           if (svgShape) {
             const scs = getComputedStyle(svgShape);
-            const sNorm = normalizeColor(scs.fill) || normalizeColor(scs.stroke) || normalizeColor(svgShape.getAttribute('fill')) || normalizeColor(svgShape.getAttribute('stroke'));
+            const sNorm =
+              normalizeColor(scs.fill) ||
+              normalizeColor(scs.stroke) ||
+              normalizeColor(svgShape.getAttribute('fill')) ||
+              normalizeColor(svgShape.getAttribute('stroke'));
             if (sNorm) return sNorm;
           }
           const img = el.tagName === 'IMG' ? el : el.querySelector('img');
@@ -913,25 +1430,248 @@ const PAGE_BRIDGE_SCRIPT = `
               const ctx = cv.getContext('2d');
               if (ctx) {
                 ctx.drawImage(img, 0, 0, 16, 16);
-                const data = ctx.getImageData(0, 0, 16, 16).data;
-                let r = 0, g = 0, b = 0, count = 0;
-                for (let k = 0; k < data.length; k += 4) {
-                  const a = data[k + 3];
-                  if (a > 80) {
-                    const dr = data[k], dg = data[k + 1], db = data[k + 2];
-                    if (!(dr > 240 && dg > 240 && db > 240) && !(dr < 15 && dg < 15 && db < 15)) {
-                      r += dr; g += dg; b += db; count++;
-                    }
-                  }
-                }
-                if (count > 0) {
-                  return 'rgb(' + Math.round(r / count) + ', ' + Math.round(g / count) + ', ' + Math.round(b / count) + ')';
-                }
+                const rgb = averageRgbaBytes(ctx.getImageData(0, 0, 16, 16).data);
+                if (rgb) return rgb;
               }
             } catch (_) {}
           }
         } catch (_) {}
         return null;
+      }
+
+      function resolveGlPaintColor(val, props) {
+        if (!val) return null;
+        if (typeof val === 'string') return normalizeColor(val);
+        if (Array.isArray(val)) {
+          if (val[0] === 'get' && typeof val[1] === 'string' && props && props[val[1]]) {
+            return normalizeColor(String(props[val[1]]));
+          }
+          if (val[0] === 'to-color' && Array.isArray(val[1])) {
+            return resolveGlPaintColor(val[1], props);
+          }
+          return null;
+        }
+        if (typeof val === 'object' && typeof val.r === 'number' && typeof val.g === 'number' && typeof val.b === 'number') {
+          const mult = val.r <= 1 && val.g <= 1 && val.b <= 1 ? 255 : 1;
+          return normalizeColor(
+            'rgb(' + Math.round(val.r * mult) + ', ' + Math.round(val.g * mult) + ', ' + Math.round(val.b * mult) + ')'
+          );
+        }
+        return null;
+      }
+
+      function extractGlSpriteColor(glMap, iconId) {
+        if (!iconId || typeof iconId !== 'string') return null;
+        if (spriteColorCache.has(iconId)) return spriteColorCache.get(iconId);
+        let resolved = null;
+        try {
+          let imgEntry = typeof glMap.getImage === 'function' ? glMap.getImage(iconId) : null;
+          if (!imgEntry && glMap.style && glMap.style.imageManager && glMap.style.imageManager.images) {
+            imgEntry = glMap.style.imageManager.images[iconId];
+          }
+          if (imgEntry && !imgEntry.sdf) {
+            const rawData =
+              (imgEntry.data && imgEntry.data.data) ||
+              (imgEntry.data && typeof imgEntry.data.length === 'number' ? imgEntry.data : null);
+            if (rawData && typeof rawData.length === 'number') {
+              resolved = averageRgbaBytes(rawData);
+            } else if (imgEntry.data && imgEntry.data.width > 0 && imgEntry.data.height > 0) {
+              const cv = document.createElement('canvas');
+              cv.width = 16;
+              cv.height = 16;
+              const ctx = cv.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(imgEntry.data, 0, 0, 16, 16);
+                resolved = averageRgbaBytes(ctx.getImageData(0, 0, 16, 16).data);
+              }
+            }
+          }
+        } catch (_) {}
+        spriteColorCache.set(iconId, resolved);
+        return resolved;
+      }
+
+      function isLocationMarkedFound(md, locId) {
+        if (locId === undefined || locId === null) return false;
+        const key = String(locId);
+        try {
+          const candidates = [
+            window.store && window.store.getState && window.store.getState().user && window.store.getState().user.foundLocations,
+            window.user && (window.user.locations || window.user.foundLocations),
+            md && md.foundLocations,
+            md && md.user && md.user.foundLocations
+          ];
+          for (let i = 0; i < candidates.length; i++) {
+            const src = candidates[i];
+            if (!src) continue;
+            if (Array.isArray(src)) {
+              if (src.some((x) => String(x) === key)) return true;
+            } else if (typeof src === 'object') {
+              if (src[key]) return true;
+            }
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      function lookupMapDataMeta(props, fId, lngLat) {
+        try {
+          const idx = getMapDataIndex();
+          if (!idx) return null;
+          const p = props || {};
+          let locId = p.id ?? p.location_id ?? p.locationId ?? fId;
+          let loc = locId !== undefined && locId !== null ? idx.locById.get(String(locId)) || null : null;
+
+          if (!loc && Array.isArray(lngLat) && Number.isFinite(lngLat[0]) && Number.isFinite(lngLat[1]) && idx.locList.length > 0) {
+            const targetLng = lngLat[0];
+            const targetLat = lngLat[1];
+            let best = null;
+            let bestDist = Infinity;
+            for (let i = 0; i < idx.locList.length; i++) {
+              const cand = idx.locList[i];
+              const dLng = cand.lng - targetLng;
+              const dLat = cand.lat - targetLat;
+              if (Math.abs(dLng) > 0.02 || Math.abs(dLat) > 0.02) continue;
+              const d = dLng * dLng + dLat * dLat;
+              if (d < bestDist) {
+                bestDist = d;
+                best = cand.loc;
+              }
+            }
+            if (best && bestDist <= 0.0004) {
+              loc = best;
+              locId = best.id ?? locId;
+            }
+          }
+
+          const catId = (loc && loc.category_id) ?? p.category_id ?? p.categoryId ?? p.category;
+          const cat = catId !== undefined && catId !== null ? idx.catById.get(String(catId)) || null : null;
+          const isFound = isLocationMarkedFound(idx.md, loc ? loc.id : locId);
+
+          return {
+            id: (loc && loc.id) ?? locId ?? null,
+            title: sanitizeMarkerLabel((loc && (loc.title || loc.name)) || (cat && (cat.title || cat.name))),
+            categoryTitle: sanitizeMarkerLabel(cat && (cat.title || cat.name)),
+            color: (cat && (cat.color || cat.hex_color)) || (loc && loc.color) || null,
+            found: isFound
+          };
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function stripHtmlText(raw) {
+        if (!raw || typeof raw !== 'string') return '';
+        return raw.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();
+      }
+
+      function isPlayerOwnedElement(el) {
+        if (!el) return true;
+        if (
+          el === leafletCustomEl ||
+          el === mapboxCustomEl ||
+          el === leafletRadiusEl ||
+          el === mapboxRadiusEl
+        ) {
+          return true;
+        }
+        try {
+          const lfRoot = leafletMarker && typeof leafletMarker.getElement === 'function' ? leafletMarker.getElement() : null;
+          if (lfRoot && (el === lfRoot || (lfRoot.contains && lfRoot.contains(el)))) return true;
+        } catch (_) {}
+        try {
+          const mbRoot = mapboxMarker && typeof mapboxMarker.getElement === 'function' ? mapboxMarker.getElement() : null;
+          if (mbRoot && (el === mbRoot || (mbRoot.contains && mbRoot.contains(el)))) return true;
+        } catch (_) {}
+        if (leafletCustomEl && leafletCustomEl.contains && leafletCustomEl.contains(el)) return true;
+        if (mapboxCustomEl && mapboxCustomEl.contains && mapboxCustomEl.contains(el)) return true;
+        if (el.classList) {
+          if (
+            el.classList.contains('glm-player-pin') ||
+            el.classList.contains('glm-pin-wrap') ||
+            el.classList.contains('glm-player-img') ||
+            el.classList.contains('glm-proximity-radius')
+          ) {
+            return true;
+          }
+        }
+        if (el.closest && el.closest('.glm-player-pin')) return true;
+        return false;
+      }
+
+      function extractDomElementMeta(el) {
+        if (!el) return { entityId: null, label: null, color: null, collected: false };
+        let entityId =
+          el.getAttribute('data-id') ||
+          el.getAttribute('data-location-id') ||
+          el.getAttribute('data-marker-id') ||
+          null;
+        let rawLabel =
+          el.getAttribute('title') ||
+          el.getAttribute('data-original-title') ||
+          el.getAttribute('aria-label') ||
+          el.getAttribute('alt') ||
+          el.getAttribute('data-title') ||
+          el.getAttribute('data-label') ||
+          el.getAttribute('data-name') ||
+          el.getAttribute('data-category') ||
+          null;
+        let rawColor = el.getAttribute('data-color') || null;
+        let collected = false;
+
+        if (!rawLabel && el.querySelector) {
+          const child = el.querySelector('[title], [data-original-title], [aria-label], img[alt], [data-title], [data-name]');
+          if (child) {
+            rawLabel =
+              child.getAttribute('title') ||
+              child.getAttribute('data-original-title') ||
+              child.getAttribute('aria-label') ||
+              child.getAttribute('alt') ||
+              child.getAttribute('data-title') ||
+              child.getAttribute('data-name') ||
+              null;
+          }
+        }
+
+        // Inspeciona props React se presentes no marcador DOM (comum no MapGenie)
+        try {
+          const keys = Object.keys(el);
+          for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (k.startsWith('__reactProps$') || k.startsWith('__reactFiber$')) {
+              let node = el[k];
+              let depth = 0;
+              while (node && depth < 5) {
+                const rp = node.memoizedProps || node;
+                if (rp && typeof rp === 'object') {
+                  const locObj = rp.location || rp.marker || rp.item || rp.feature || null;
+                  if (locObj && typeof locObj === 'object') {
+                    if (!entityId && locObj.id !== undefined) entityId = String(locObj.id);
+                    if (!rawLabel) rawLabel = locObj.title || locObj.name || locObj.label || locObj.category_title || null;
+                    if (!rawColor) rawColor = locObj.color || (locObj.category && locObj.category.color) || null;
+                    if (locObj.found || locObj.collected || locObj.completed) collected = true;
+                  }
+                  if (!entityId && rp.id !== undefined && (typeof rp.id === 'string' || typeof rp.id === 'number')) {
+                    entityId = String(rp.id);
+                  }
+                  if (!rawLabel) {
+                    rawLabel = rp.title || rp.name || rp.label || null;
+                  }
+                }
+                node = node.return;
+                depth++;
+              }
+              break;
+            }
+          }
+        } catch (_) {}
+
+        return {
+          entityId: entityId,
+          label: sanitizeMarkerLabel(rawLabel),
+          color: rawColor ? normalizeColor(String(rawColor)) : null,
+          collected: collected
+        };
       }
 
       function isElementActive(el) {
@@ -941,7 +1681,19 @@ const PAGE_BRIDGE_SCRIPT = `
           const op = parseFloat(cs.opacity);
           if (Number.isFinite(op) && op <= 0.05) return false;
           const cls = (el.className && typeof el.className === 'string' ? el.className : '').toLowerCase();
-          if (cls.includes('collected') || cls.includes('found') || cls.includes('disabled') || cls.includes('hidden')) return false;
+          if (
+            cls.includes('collected') ||
+            cls.includes('found') ||
+            cls.includes('completed') ||
+            cls.includes('disabled') ||
+            cls.includes('hidden') ||
+            cls.includes('marker-cluster') ||
+            cls.includes('leaflet-marker-shadow') ||
+            cls.includes('popup') ||
+            cls.includes('tooltip')
+          ) {
+            return false;
+          }
           if (el.getAttribute('data-collected') === 'true' || el.getAttribute('data-found') === 'true') return false;
           if (Number.isFinite(op) && op < 0.45) return false;
           return true;
@@ -950,8 +1702,83 @@ const PAGE_BRIDGE_SCRIPT = `
         }
       }
 
-      const results = [];
-      const seenIds = new Set();
+      const resultsById = new Map();
+      function upsertResult(id, label, distPx, color) {
+        const clean = sanitizeMarkerLabel(label);
+        if (!clean || !id) return;
+        const roundedDist = Math.round(distPx);
+        const existing = resultsById.get(id);
+        if (!existing) {
+          resultsById.set(id, { id: id, label: clean, distancePx: roundedDist, color: color || null });
+        } else {
+          if (roundedDist < existing.distancePx) existing.distancePx = roundedDist;
+          if (!existing.color && color) existing.color = color;
+        }
+      }
+
+      const seenDomEls = new Set();
+
+      if (detected.engine === 'leaflet' && map._layers && typeof map._layers === 'object') {
+        const layers = Object.values(map._layers);
+        for (let i = 0; i < layers.length; i++) {
+          const lyr = layers[i];
+          if (!lyr || lyr === leafletMarker || typeof lyr.getLatLng !== 'function') continue;
+          if (typeof lyr.getTileUrl === 'function' || lyr._url || lyr._childCount) continue;
+          const el = lyr._icon || lyr._path || null;
+          if (el) {
+            seenDomEls.add(el);
+            if (isPlayerOwnedElement(el)) continue;
+            if (onlyActive && !isElementActive(el)) continue;
+          } else if (onlyActive) {
+            if (!lyr._map) continue;
+            const lOp = lyr.options && typeof lyr.options.opacity === 'number' ? lyr.options.opacity : 1;
+            const fOp = lyr.options && typeof lyr.options.fillOpacity === 'number' ? lyr.options.fillOpacity : 1;
+            if (lOp <= 0.05 && fOp <= 0.05) continue;
+          }
+          let ll = null;
+          try { ll = lyr.getLatLng(); } catch (_) {}
+          if (!ll || !Number.isFinite(ll.lat) || !Number.isFinite(ll.lng)) continue;
+          const pt = map.latLngToContainerPoint([ll.lat, ll.lng]);
+          const dist = Math.hypot(pt.x - playerPt.x, pt.y - playerPt.y);
+          if (dist <= radiusPx) {
+            const fProps = (lyr.feature && lyr.feature.properties) || {};
+            const domMeta = el ? extractDomElementMeta(el) : { entityId: null, label: null, color: null, collected: false };
+            if (onlyActive && domMeta.collected) continue;
+            const meta = lookupMapDataMeta(
+              fProps,
+              (lyr.options && (lyr.options.id ?? lyr.options.locationId)) ?? domMeta.entityId,
+              [ll.lng, ll.lat]
+            );
+            if (onlyActive && meta && meta.found) continue;
+            const popupTxt = stripHtmlText(
+              (lyr._tooltip && lyr._tooltip._content) ||
+              (lyr._popup && typeof lyr._popup._content === 'string' ? lyr._popup._content.split(/<\\/h[1-6]>|<br/i)[0] : '')
+            );
+            const label =
+              (meta && meta.title) ||
+              sanitizeMarkerLabel(fProps.title || fProps.name || fProps.category) ||
+              sanitizeMarkerLabel(lyr.options && (lyr.options.title || lyr.options.alt || lyr.options.name)) ||
+              domMeta.label ||
+              sanitizeMarkerLabel(popupTxt.slice(0, 64));
+            if (!label) continue;
+
+            const stableKey =
+              (meta && meta.id) ??
+              fProps.id ??
+              domMeta.entityId ??
+              lyr._leaflet_id ??
+              (ll.lng.toFixed(4) + ',' + ll.lat.toFixed(4));
+            const id = 'lf:' + String(stableKey) + ':' + label;
+            const rawOptColor =
+              (meta && meta.color) ||
+              fProps.color ||
+              (lyr.options && (lyr.options.fillColor || lyr.options.color));
+            const color = normalizeColor(rawOptColor) || domMeta.color || (el ? extractDomColor(el) : null);
+            upsertResult(id, label, dist, color);
+          }
+        }
+      }
+
       const domSelector = detected.engine === 'leaflet'
         ? '.leaflet-marker-icon, .leaflet-interactive'
         : '.maplibregl-marker, .mapboxgl-marker';
@@ -959,22 +1786,51 @@ const PAGE_BRIDGE_SCRIPT = `
       const domEls = container.querySelectorAll(domSelector);
       for (let i = 0; i < domEls.length; i++) {
         const el = domEls[i];
-        if (el === leafletCustomEl || el === mapboxCustomEl || el.classList.contains('glm-player-pin') || (el.closest && el.closest('.glm-player-pin'))) {
-          continue;
-        }
-        if (onlyActive && !isElementActive(el)) continue;
+        if (seenDomEls.has(el) || isPlayerOwnedElement(el)) continue;
+        const tagLower = (el.tagName || '').toLowerCase();
+        if (tagLower === 'svg' || tagLower === 'polygon' || tagLower === 'polyline') continue;
+        if (!isElementActive(el) && onlyActive) continue;
         const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (rect.width <= 0 || rect.height <= 0 || rect.width > 72 || rect.height > 72) continue;
+
         const mx = (rect.left + rect.width / 2) - containerRect.left;
         const my = (rect.top + rect.height / 2) - containerRect.top;
         const dist = Math.hypot(mx - playerPt.x, my - playerPt.y);
         if (dist <= radiusPx) {
-          const label = (el.getAttribute('title') || el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('data-title') || '').trim() || 'Marcação próxima';
-          const id = 'dom:' + Math.round(mx) + ':' + Math.round(my) + ':' + label;
-          if (!seenIds.has(id)) {
-            seenIds.add(id);
-            results.push({ id, label, distancePx: Math.round(dist), color: extractDomColor(el) });
-          }
+          const domMeta = extractDomElementMeta(el);
+          if (onlyActive && domMeta.collected) continue;
+
+          let ll = null;
+          try {
+            if (detected.engine === 'leaflet' && typeof map.containerPointToLatLng === 'function') {
+              ll = map.containerPointToLatLng([mx, my]);
+            } else if (typeof map.unproject === 'function') {
+              ll = map.unproject([mx, my]);
+            }
+          } catch (_) {}
+
+          const meta = lookupMapDataMeta(
+            {},
+            domMeta.entityId,
+            ll && Number.isFinite(ll.lng) && Number.isFinite(ll.lat) ? [ll.lng, ll.lat] : null
+          );
+          if (onlyActive && meta && meta.found) continue;
+
+          const label = (meta && meta.title) || domMeta.label;
+          // Descarta elementos sem nome real identificável (nunca emite "Marcação próxima")
+          if (!label) continue;
+
+          const stableCoord =
+            ll && Number.isFinite(ll.lng) && Number.isFinite(ll.lat)
+              ? ll.lng.toFixed(4) + ',' + ll.lat.toFixed(4)
+              : 'static';
+          const stableKey = (meta && meta.id) ?? domMeta.entityId ?? stableCoord;
+          const id = 'dom:' + String(stableKey) + ':' + label;
+          const color =
+            (meta && meta.color ? normalizeColor(meta.color) : null) ||
+            domMeta.color ||
+            extractDomColor(el);
+          upsertResult(id, label, dist, color);
         }
       }
 
@@ -990,40 +1846,279 @@ const PAGE_BRIDGE_SCRIPT = `
             if (!f || !f.geometry || f.geometry.type !== 'Point' || !Array.isArray(f.geometry.coordinates)) continue;
             const props = f.properties || {};
             const layer = f.layer || {};
-            if (onlyActive) {
-              if (props.collected === true || props.found === true || props.hidden === true || props.active === false) continue;
-              if (f.state && (f.state.collected || f.state.found || f.state.hidden)) continue;
-              if (layer.layout && layer.layout.visibility === 'none') continue;
+            const layout = layer.layout || {};
+
+            // Ignora agrupamentos (clusters) para alertar apenas itens reais
+            if (props.cluster || props.point_count) continue;
+
+            // Ignora rótulos puramente textuais ou camadas do mapa base (ruas, bairros, regiões, água)
+            const hasIconLayout = !!layout['icon-image'];
+            const hasTextLayout = !!layout['text-field'];
+            const hasItemMeta = !!(
+              props.category ||
+              props.category_id ||
+              props.categoryId ||
+              props.location_id ||
+              props.locationId ||
+              props.icon ||
+              props.markerColor ||
+              props.item
+            );
+            if (layer.type === 'symbol' && hasTextLayout && !hasIconLayout && !hasItemMeta) {
+              continue;
             }
+            const layerIdLower = String(layer.id || '').toLowerCase();
+            if (
+              !hasItemMeta &&
+              (layerIdLower.includes('road') ||
+                layerIdLower.includes('street') ||
+                layerIdLower.includes('highway') ||
+                layerIdLower.includes('place') ||
+                layerIdLower.includes('district') ||
+                layerIdLower.includes('neighborhood') ||
+                layerIdLower.includes('region') ||
+                layerIdLower.includes('label') ||
+                layerIdLower.includes('water') ||
+                layerIdLower.includes('boundary') ||
+                layerIdLower.includes('background'))
+            ) {
+              continue;
+            }
+
             const coords = f.geometry.coordinates;
+            const meta = lookupMapDataMeta(props, f.id, coords);
+
+            if (onlyActive) {
+              if (
+                props.collected === true ||
+                props.collected === 'true' ||
+                props.isCollected === true ||
+                props.found === true ||
+                props.found === 'true' ||
+                props.isFound === true ||
+                props.completed === true ||
+                props.isCompleted === true ||
+                props.checked === true ||
+                props.done === true ||
+                props.dimmed === true ||
+                props.hidden === true ||
+                props.disabled === true ||
+                props.active === false
+              ) {
+                continue;
+              }
+              if (meta && meta.found) continue;
+              if (
+                f.state &&
+                (f.state.collected ||
+                  f.state.found ||
+                  f.state.completed ||
+                  f.state.checked ||
+                  f.state.done ||
+                  f.state.dimmed ||
+                  f.state.inactive ||
+                  f.state.disabled ||
+                  f.state.hidden)
+              ) {
+                continue;
+              }
+              if (layout.visibility === 'none') continue;
+              if (typeof props.opacity === 'number' && props.opacity < 0.45) continue;
+              if (typeof props.alpha === 'number' && props.alpha < 0.45) continue;
+            }
+
             const pt = map.project([coords[0], coords[1]]);
             const dist = Math.hypot(pt.x - playerPt.x, pt.y - playerPt.y);
             if (dist <= radiusPx) {
-              const label = String(props.name || props.title || props.label || props.category || props.type || layer.id || 'Evento próximo').trim();
-              const id = 'gl:' + String(f.id || (coords[0].toFixed(3) + ',' + coords[1].toFixed(3))) + ':' + label;
-              if (!seenIds.has(id)) {
-                seenIds.add(id);
-                const paint = layer.paint || {};
-                const rawColor = props.color || props.markerColor || paint['circle-color'] || paint['circle-stroke-color'] || paint['icon-color'] || paint['text-color'];
-                const color = typeof rawColor === 'string' ? normalizeColor(rawColor) : null;
-                results.push({ id, label, distancePx: Math.round(dist), color });
+              const rawLabel =
+                (meta && meta.title) ||
+                props.title ||
+                props.name ||
+                props.label ||
+                props.category_title ||
+                (meta && meta.categoryTitle) ||
+                props.category ||
+                (hasItemMeta ? props.icon : null) ||
+                props.type ||
+                null;
+              const label = sanitizeMarkerLabel(rawLabel);
+              // Descarta features sem nome real de item (nunca cai em layer.id ou "Evento próximo")
+              if (!label) continue;
+
+              const stableKey =
+                (meta && meta.id) ??
+                props.id ??
+                props.location_id ??
+                props.locationId ??
+                f.id ??
+                (coords[0].toFixed(4) + ',' + coords[1].toFixed(4));
+              const id = 'gl:' + String(stableKey) + ':' + label;
+
+              const paint = layer.paint || {};
+              let color =
+                resolveGlPaintColor(props.color || props.markerColor || props.hexColor || (meta && meta.color), props) ||
+                resolveGlPaintColor(paint['circle-color'], props) ||
+                resolveGlPaintColor(paint['circle-stroke-color'], props) ||
+                resolveGlPaintColor(paint['icon-color'], props) ||
+                resolveGlPaintColor(paint['text-color'], props);
+              if (!color) {
+                let iconId =
+                  props.icon_image ||
+                  props.iconImage ||
+                  props.iconId ||
+                  props.sprite ||
+                  props.icon ||
+                  props.marker ||
+                  props.pin ||
+                  null;
+                const layoutIcon = layout['icon-image'];
+                if (!iconId && layoutIcon) {
+                  if (typeof layoutIcon === 'string') {
+                    iconId = layoutIcon.replace(/\\{([^}]+)\\}/g, function(_, k) {
+                      return props[k] !== undefined ? String(props[k]) : '';
+                    });
+                  } else if (typeof layoutIcon === 'object' && typeof layoutIcon.name === 'string') {
+                    iconId = layoutIcon.name;
+                  } else if (Array.isArray(layoutIcon) && layoutIcon[0] === 'get' && typeof layoutIcon[1] === 'string') {
+                    iconId = props[layoutIcon[1]] || null;
+                  }
+                }
+                if (iconId) {
+                  color = extractGlSpriteColor(map, String(iconId));
+                }
               }
+              upsertResult(id, label, dist, color);
             }
           }
         } catch (_) {}
       }
 
+      const results = Array.from(resultsById.values());
       results.sort((a, b) => a.distancePx - b.distancePx);
-      return results.slice(0, 5);
+      return results.slice(0, 12);
     }
   };
 })();
 `;
 
+const TOAST_SHELL_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; height: 100%; display: flex; align-items: flex-end; justify-content: center; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; user-select: none; }
+  .toast { margin-bottom: 8px; background: rgba(19, 26, 38, 0.97); color: #eef2f8; border: 2px solid #38bdf8; border-radius: 10px; padding: 9px 14px; font-size: 13px; line-height: 1.35; box-shadow: 0 10px 26px rgba(0,0,0,0.65); display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); opacity: 0; transform: translateY(14px); pointer-events: none; transition: opacity 0.26s ease, transform 0.26s ease, border-color 0.38s ease, box-shadow 0.38s ease; }
+  .toast.visible { opacity: 1; transform: translateY(0); pointer-events: auto; }
+  .toast-body { display: flex; align-items: center; gap: 9px; min-width: 0; opacity: 1; transition: opacity 0.26s ease; }
+  .toast-body.fading { opacity: 0; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; display: none; box-shadow: 0 0 8px currentColor; }
+  .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 410px; }
+  .extra { font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,0.1); color: #cbd5e1; white-space: nowrap; display: none; flex-shrink: 0; }
+  button { background: transparent; border: 0; color: #93a3bd; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; flex-shrink: 0; }
+  button:hover { color: #eef2f8; }
+</style></head><body>
+  <div id="toast" class="toast">
+    <div id="body" class="toast-body">
+      <span id="dot" class="dot"></span>
+      <span id="text" class="text"></span>
+      <span id="extra" class="extra"></span>
+    </div>
+    <button id="closeBtn" type="button" aria-label="Fechar">×</button>
+  </div>
+  <script>
+    (function() {
+      var toastEl = document.getElementById('toast');
+      var bodyEl = document.getElementById('body');
+      var dotEl = document.getElementById('dot');
+      var textEl = document.getElementById('text');
+      var extraEl = document.getElementById('extra');
+      var closeBtn = document.getElementById('closeBtn');
+      var currentMode = '';
+      var currentKey = '';
+      var isVisible = false;
+      var fadeTimer = null;
+
+      function applyPayload(s) {
+        toastEl.style.borderColor = s.borderColor || '#38bdf8';
+        if (s.dotColor) {
+          dotEl.style.display = 'inline-block';
+          dotEl.style.background = s.dotColor;
+          dotEl.style.color = s.dotColor;
+        } else {
+          dotEl.style.display = 'none';
+        }
+        textEl.textContent = s.text || '';
+        if (s.extra) {
+          extraEl.textContent = s.extra;
+          extraEl.style.display = 'inline-block';
+        } else {
+          extraEl.style.display = 'none';
+        }
+      }
+
+      closeBtn.addEventListener('click', function() {
+        if (currentMode === 'proximity') {
+          location.hash = 'dismiss-proximity-' + Date.now();
+        } else {
+          location.hash = 'close-transient-' + Date.now();
+        }
+      });
+
+      window.__glmRenderBanner = function(s) {
+        if (fadeTimer) {
+          clearTimeout(fadeTimer);
+          fadeTimer = null;
+        }
+        if (!s || !s.visible) {
+          isVisible = false;
+          currentKey = '';
+          currentMode = '';
+          bodyEl.classList.remove('fading');
+          toastEl.classList.remove('visible');
+          return;
+        }
+        var nextMode = s.mode || 'transient';
+        var nextKey = s.key || s.text || '';
+
+        if (isVisible && currentMode === 'proximity' && nextMode === 'proximity' && currentKey && currentKey !== nextKey) {
+          currentKey = nextKey;
+          bodyEl.classList.add('fading');
+          toastEl.style.borderColor = s.borderColor || '#facc15';
+          fadeTimer = setTimeout(function() {
+            fadeTimer = null;
+            applyPayload(s);
+            bodyEl.classList.remove('fading');
+          }, 250);
+          return;
+        }
+
+        currentMode = nextMode;
+        currentKey = nextKey;
+        bodyEl.classList.remove('fading');
+        applyPayload(s);
+        if (!isVisible) {
+          isVisible = true;
+          toastEl.classList.add('visible');
+        }
+      };
+    })();
+  </script>
+</body></html>`;
+
+export interface ProximityBannerPayload {
+  visible: boolean;
+  id?: string;
+  label?: string;
+  distancePx?: number;
+  extraCount?: number;
+  borderColor?: string | null;
+}
+
 export class MapViewManager {
   private mapView: WebContentsView | null = null;
   private toastView: WebContentsView | null = null;
+  private toastShellReady: Promise<void> | null = null;
   private toastTimer: NodeJS.Timeout | null = null;
+  private toastHideTimer: NodeJS.Timeout | null = null;
+  private transientToastState: { text: string; borderColor: string } | null = null;
+  private proximityBannerState: ProximityBannerPayload | null = null;
+  private mapViewVisible = true;
   private drawerWidth = 0;
   private hasLastPosition = false;
   private cspPatched = false;
@@ -1075,6 +2170,12 @@ export class MapViewManager {
       return { action: 'deny' };
     });
 
+    this.mapView.webContents.on('will-navigate', (event, navUrl) => {
+      if (navUrl.startsWith('file://') && navUrl.toLowerCase().endsWith('.json')) {
+        event.preventDefault();
+      }
+    });
+
     this.mapView.webContents.on('did-start-loading', () => {
       this.updateBounds();
     });
@@ -1114,6 +2215,21 @@ export class MapViewManager {
     return this.mapView;
   }
 
+  private hasFinalizedMapBounds(bounds?: MapEngineInfo['mapBounds']): boolean {
+    if (!bounds) {
+      return false;
+    }
+    if (
+      bounds.crsType === 'EPSG:3857' &&
+      Math.abs(bounds.west - -180) < 0.01 &&
+      Math.abs(bounds.east - 180) < 0.01 &&
+      Math.abs(bounds.north - 85.051129) < 0.01
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   private async notifyEngineAfterLoad(): Promise<void> {
     const delays = [0, 800, 2200];
     for (const ms of delays) {
@@ -1124,7 +2240,7 @@ export class MapViewManager {
       if (!this.mainWindow.isDestroyed()) {
         this.mainWindow.webContents.send('map:engine-info', info);
       }
-      if (info.detected) {
+      if (info.detected && this.hasFinalizedMapBounds(info.mapBounds)) {
         break;
       }
     }
@@ -1263,6 +2379,7 @@ export class MapViewManager {
     }
     const view = this.ensureView();
     await this.ensureEarlyDebuggerHook(view);
+    this.mapViewVisible = true;
     view.setVisible(true);
     this.updateBounds();
     console.log('[MapView] loadURL:', trimmed);
@@ -1277,8 +2394,16 @@ export class MapViewManager {
   }
 
   setVisible(visible: boolean): void {
+    this.mapViewVisible = visible;
     if (this.mapView && !this.mainWindow.isDestroyed()) {
       this.mapView.setVisible(visible);
+    }
+    if (!visible) {
+      if (this.toastView && !this.mainWindow.isDestroyed()) {
+        this.toastView.setVisible(false);
+      }
+    } else if (this.transientToastState || this.proximityBannerState?.visible) {
+      void this.syncBannerOverlay();
     }
   }
 
@@ -1326,15 +2451,16 @@ export class MapViewManager {
     return fallback;
   }
 
-  async showToast(message: string, borderColor?: string): Promise<boolean> {
-    if (this.mainWindow.isDestroyed()) {
-      return false;
-    }
-    if (this.toastTimer) {
-      clearTimeout(this.toastTimer);
-      this.toastTimer = null;
-    }
+  private sanitizeBorderColor(borderColor?: string | null, fallback = '#38bdf8'): string {
+    return borderColor && /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\([0-9.,\s%]+\))$/.test(borderColor.trim())
+      ? borderColor.trim()
+      : fallback;
+  }
 
+  private async ensureToastShell(): Promise<WebContentsView | null> {
+    if (this.mainWindow.isDestroyed()) {
+      return null;
+    }
     if (!this.toastView) {
       this.toastView = new WebContentsView({
         webPreferences: {
@@ -1344,12 +2470,39 @@ export class MapViewManager {
       });
       this.toastView.setBackgroundColor('#00000000');
       this.toastView.webContents.on('did-navigate-in-page', (_e, url) => {
-        if (url.endsWith('#close')) {
-          this.hideToast();
+        if (url.includes('#dismiss-proximity')) {
+          this.proximityBannerState = null;
+          if (!this.mainWindow.isDestroyed()) {
+            this.mainWindow.webContents.send('map:proximity-banner-dismissed');
+          }
+          void this.syncBannerOverlay();
+        } else if (url.includes('#close-transient') || url.endsWith('#close')) {
+          this.clearTransientToast();
         }
       });
-    }
+      this.mainWindow.contentView.addChildView(this.toastView);
+      this.updateToastBounds();
+      this.toastView.setVisible(false);
 
+      this.toastShellReady = this.toastView.webContents
+        .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(TOAST_SHELL_HTML)}`)
+        .catch((err) => {
+          const e = err as { code?: string; errno?: number };
+          if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
+            console.warn('[MapView] Toast shell load error:', err);
+          }
+        });
+    }
+    if (this.toastShellReady) {
+      await this.toastShellReady;
+    }
+    return this.toastView;
+  }
+
+  private bringToastToFront(): void {
+    if (!this.toastView || this.mainWindow.isDestroyed()) {
+      return;
+    }
     try {
       this.mainWindow.contentView.removeChildView(this.toastView);
     } catch {
@@ -1357,40 +2510,120 @@ export class MapViewManager {
     }
     this.mainWindow.contentView.addChildView(this.toastView);
     this.updateToastBounds();
-    this.toastView.setVisible(true);
+  }
 
-    const escaped = message
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  private clearTransientToast(): void {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.transientToastState = null;
+    void this.syncBannerOverlay();
+  }
 
-    const safeBorder =
-      borderColor && /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\([0-9.,\s%]+\))$/.test(borderColor.trim())
-        ? borderColor.trim()
-        : '#38bdf8';
-
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-      @keyframes slideUp { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: translateY(0); } }
-      html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; height: 100%; display: flex; align-items: flex-end; justify-content: center; font-family: system-ui, -apple-system, sans-serif; }
-      .toast { margin-bottom: 8px; background: rgba(19, 26, 38, 0.97); color: #eef2f8; border: 2px solid ${safeBorder}; border-radius: 10px; padding: 9px 14px; font-size: 13px; line-height: 1.35; box-shadow: 0 10px 26px rgba(0,0,0,0.65); display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); animation: slideUp 0.2s ease-out; }
-      button { background: transparent; border: 0; color: #93a3bd; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; }
-    </style></head><body><div class="toast"><span>${escaped}</span><button onclick="location.hash='close'">×</button></div></body></html>`;
-
-    try {
-      await this.toastView.webContents.loadURL(
-        `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
-      );
-    } catch (err) {
-      const e = err as { code?: string; errno?: number };
-      if (e?.code !== 'ERR_ABORTED' && e?.errno !== -3) {
-        throw err;
-      }
+  private async syncBannerOverlay(): Promise<boolean> {
+    if (this.mainWindow.isDestroyed()) {
+      return false;
+    }
+    const view = await this.ensureToastShell();
+    if (!view || this.mainWindow.isDestroyed()) {
+      return false;
     }
 
-    this.toastTimer = setTimeout(() => {
-      this.hideToast();
-    }, 3600);
+    if (this.toastHideTimer) {
+      clearTimeout(this.toastHideTimer);
+      this.toastHideTimer = null;
+    }
+
+    if (!this.mapViewVisible && !this.transientToastState) {
+      view.setVisible(false);
+      return false;
+    }
+
+    if (this.transientToastState) {
+      this.bringToastToFront();
+      view.setVisible(true);
+      const payload = {
+        visible: true,
+        mode: 'transient',
+        key: `transient:${this.transientToastState.text}`,
+        text: this.transientToastState.text,
+        extra: '',
+        dotColor: '',
+        borderColor: this.transientToastState.borderColor
+      };
+      await view.webContents
+        .executeJavaScript(`window.__glmRenderBanner && window.__glmRenderBanner(${JSON.stringify(payload)})`, true)
+        .catch(() => undefined);
+      return true;
+    }
+
+    if (this.proximityBannerState?.visible && this.proximityBannerState.label) {
+      this.bringToastToFront();
+      view.setVisible(true);
+      const color = this.sanitizeBorderColor(this.proximityBannerState.borderColor, '#facc15');
+      const distSuffix =
+        typeof this.proximityBannerState.distancePx === 'number'
+          ? ` (${Math.round(this.proximityBannerState.distancePx)}px)`
+          : '';
+      const extraCount = this.proximityBannerState.extraCount ?? 0;
+      const payload = {
+        visible: true,
+        mode: 'proximity',
+        key: this.proximityBannerState.id || this.proximityBannerState.label,
+        text: `Item próximo: ${this.proximityBannerState.label}${distSuffix}`,
+        extra: extraCount > 0 ? `+${extraCount} no raio` : '',
+        dotColor: color,
+        borderColor: color
+      };
+      await view.webContents
+        .executeJavaScript(`window.__glmRenderBanner && window.__glmRenderBanner(${JSON.stringify(payload)})`, true)
+        .catch(() => undefined);
+      return true;
+    }
+
+    // Fade-out suave e oculta a view após 270ms para não interceptar cliques na base do mapa
+    await view.webContents
+      .executeJavaScript('window.__glmRenderBanner && window.__glmRenderBanner({ visible: false })', true)
+      .catch(() => undefined);
+    this.toastHideTimer = setTimeout(() => {
+      this.toastHideTimer = null;
+      if (!this.transientToastState && !this.proximityBannerState?.visible && this.toastView && !this.mainWindow.isDestroyed()) {
+        this.toastView.setVisible(false);
+      }
+    }, 270);
     return true;
+  }
+
+  async showToast(message: string, borderColor?: string): Promise<boolean> {
+    if (this.mainWindow.isDestroyed()) {
+      return false;
+    }
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.transientToastState = {
+      text: message,
+      borderColor: this.sanitizeBorderColor(borderColor, '#38bdf8')
+    };
+    const ok = await this.syncBannerOverlay();
+    this.toastTimer = setTimeout(() => {
+      this.clearTransientToast();
+    }, 3600);
+    return ok;
+  }
+
+  async setProximityBanner(payload: ProximityBannerPayload): Promise<boolean> {
+    if (this.mainWindow.isDestroyed()) {
+      return false;
+    }
+    this.proximityBannerState = payload?.visible ? { ...payload } : null;
+    if (this.transientToastState) {
+      // Será exibido automaticamente assim que o toast pontual expirar
+      return true;
+    }
+    return this.syncBannerOverlay();
   }
 
   private hideToast(): void {
@@ -1398,6 +2631,12 @@ export class MapViewManager {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
+    if (this.toastHideTimer) {
+      clearTimeout(this.toastHideTimer);
+      this.toastHideTimer = null;
+    }
+    this.transientToastState = null;
+    this.proximityBannerState = null;
     if (this.toastView && !this.mainWindow.isDestroyed()) {
       this.toastView.setVisible(false);
     }
@@ -1408,10 +2647,11 @@ export class MapViewManager {
       return;
     }
     const [width, height] = this.mainWindow.getContentSize();
-    const toastW = Math.min(560, Math.max(260, width - 32));
+    const availableW = Math.max(280, width - this.drawerWidth);
+    const toastW = Math.min(580, Math.max(260, availableW - 32));
     const toastH = 66;
     this.toastView.setBounds({
-      x: Math.round((width - toastW) / 2),
+      x: Math.max(0, Math.round((availableW - toastW) / 2)),
       y: Math.max(0, height - toastH - 10),
       width: toastW,
       height: toastH
@@ -1443,6 +2683,9 @@ export class MapViewManager {
     angle?: number;
     iconDataUrl?: string;
     anchorBottom?: boolean;
+    radiusVisible?: boolean;
+    radiusPx?: number;
+    radiusColor?: string;
   }): Promise<boolean> {
     if (!this.mapView) {
       return false;
@@ -1454,6 +2697,24 @@ export class MapViewManager {
     return ok === true;
   }
 
+  async setProximityRadius(payload: {
+    visible: boolean;
+    radiusPx: number;
+    activeColor?: string | null;
+  }): Promise<boolean> {
+    if (!this.mapView) {
+      return false;
+    }
+    const ok = await this.runOnPage<boolean>(
+      `window.__glmApi.setProximityRadius(${JSON.stringify({
+        visible: payload.visible,
+        radiusPx: payload.radiusPx,
+        activeColor: payload.activeColor ?? ''
+      })})`
+    );
+    return ok === true;
+  }
+
   setIcon(payload: { iconDataUrl: string; anchorBottom?: boolean }): void {
     if (!this.mapView) {
       return;
@@ -1461,7 +2722,12 @@ export class MapViewManager {
     void this.runOnPage(`window.__glmApi.setIcon(${JSON.stringify(payload)})`);
   }
 
-  async plotTestMarker(payload: { iconDataUrl: string; anchorBottom?: boolean }): Promise<boolean> {
+  async plotTestMarker(payload: {
+    iconDataUrl: string;
+    anchorBottom?: boolean;
+    radiusVisible?: boolean;
+    radiusPx?: number;
+  }): Promise<boolean> {
     if (!this.mapView) {
       return false;
     }

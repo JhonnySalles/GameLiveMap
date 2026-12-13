@@ -1,16 +1,52 @@
 export type EmulatorType = 'pcsx2' | 'retroarch' | 'none';
 export type MemoryDataType = 'float32' | 'int32';
+export type TelemetryResolverType =
+  | 'generic'
+  | 'gta3-renderware'
+  | 'gtavc-renderware'
+  | 'gtalcs-renderware'
+  | 'gtavcs-renderware'
+  | 'gtasa-renderware';
 export type ScanCondition = 'unknown' | 'exact' | 'changed' | 'unchanged' | 'increased' | 'decreased';
 
 export interface MemoryConfig {
+  resolverType?: TelemetryResolverType;
   addressHex: string;
   isPointer: boolean;
+  matrixPointerOffset?: string;
   offsetX: string;
   offsetY: string;
   offsetZ: string;
   offsetAngle: string;
+  offsetForwardX?: string;
+  offsetForwardY?: string;
+  fallbackPosOffsetX?: string;
+  fallbackPosOffsetY?: string;
+  fallbackPosOffsetZ?: string;
+  fallbackAngleOffset?: string;
+  inVehicleFlagOffset?: string;
+  inVehicleFlagMask?: number;
+  vehiclePointerOffset?: string;
+  remotePointerAddressHex?: string;
   dataType: MemoryDataType;
   pollIntervalMs: number;
+}
+
+export interface WorldDimensions {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export interface MapGeoBounds {
+  west: number;
+  east: number;
+  south: number;
+  north: number;
+  crsType?: string;
 }
 
 export interface CalibrationConfig {
@@ -22,6 +58,9 @@ export interface CalibrationConfig {
   baseMapY: number;
   adjustOffsetX: number;
   adjustOffsetY: number;
+  projectionMode?: 'linear' | 'mercator';
+  worldBounds?: WorldDimensions;
+  mapBounds?: MapGeoBounds;
 }
 
 export interface PlayerTelemetry {
@@ -43,6 +82,8 @@ export interface EmulatorConnectionStatus {
   emulator: EmulatorType;
   gameId?: string;
   gameTitle?: string;
+  gameHash?: string;
+  gameVersion?: string;
   wsPort?: number;
 }
 
@@ -61,12 +102,20 @@ export interface ScanState {
 
 export function createDefaultMemoryConfig(): MemoryConfig {
   return {
-    addressHex: '0x0035B8C0',
+    resolverType: 'gta3-renderware',
+    addressHex: '0x00510380',
     isPointer: true,
-    offsetX: '0x34',
-    offsetY: '0x38',
-    offsetZ: '0x3C',
+    matrixPointerOffset: '',
+    offsetX: '0x30',
+    offsetY: '0x34',
+    offsetZ: '0x38',
     offsetAngle: '',
+    offsetForwardX: '0x10',
+    offsetForwardY: '0x14',
+    inVehicleFlagOffset: '0x358',
+    inVehicleFlagMask: 255,
+    vehiclePointerOffset: '0x354',
+    remotePointerAddressHex: '0x00510384',
     dataType: 'float32',
     pollIntervalMs: 80
   };
@@ -85,8 +134,19 @@ export function createDefaultCalibrationConfig(): CalibrationConfig {
   };
 }
 
+export function latToMercatorDegY(latDeg: number): number {
+  const clamped = Math.max(-85.051129, Math.min(85.051129, latDeg));
+  return (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 360));
+}
+
+export function mercatorDegYToLat(mercDegY: number): number {
+  const clampedDeg = Math.max(-180, Math.min(180, mercDegY));
+  return (360 / Math.PI) * Math.atan(Math.exp((clampedDeg * Math.PI) / 180)) - 90;
+}
+
 /**
- * Converte coordenadas 3D da memória para coordenadas 2D do mapa aplicando escala e ajuste fino (ΔX, ΔY).
+ * Converte coordenadas 3D da memória para coordenadas 2D do mapa respeitando SEMPRE
+ * `scaleX`, `scaleY`, `baseGameX/Y`, `baseMapX/Y` e `adjustOffsetX/Y` (tanto em modo linear quanto WebMercator).
  */
 export function projectGameToMap(
   gameX: number,
@@ -94,9 +154,111 @@ export function projectGameToMap(
   cal: CalibrationConfig
 ): { mapX: number; mapY: number } {
   const baseProjectedX = cal.baseMapX + (gameX - cal.baseGameX) * cal.scaleX;
+
+  if (cal.projectionMode === 'mercator') {
+    const baseMercDegY = latToMercatorDegY(cal.baseMapY);
+    const projectedMercDegY = baseMercDegY + (gameY - cal.baseGameY) * cal.scaleY;
+    const baseProjectedY = mercatorDegYToLat(projectedMercDegY);
+    return {
+      mapX: baseProjectedX + cal.adjustOffsetX,
+      mapY: baseProjectedY + cal.adjustOffsetY
+    };
+  }
+
   const baseProjectedY = cal.baseMapY + (gameY - cal.baseGameY) * cal.scaleY;
   return {
     mapX: baseProjectedX + cal.adjustOffsetX,
     mapY: baseProjectedY + cal.adjustOffsetY
+  };
+}
+
+/**
+ * Calcula `scaleX` e `scaleY` exatos a partir de 2 pontos conhecidos (Ponto 1 ancorado -> Ponto 2 atual/arrastado).
+ */
+export function computeScaleFromTwoPoints(
+  p1Game: { x: number; y: number },
+  p1Map: { mapX: number; mapY: number },
+  p2Game: { x: number; y: number },
+  p2Map: { mapX: number; mapY: number },
+  projectionMode: 'linear' | 'mercator' | undefined,
+  fallbackScale: { scaleX: number; scaleY: number }
+): { scaleX: number; scaleY: number } {
+  const dGameX = p2Game.x - p1Game.x;
+  const dGameY = p2Game.y - p1Game.y;
+
+  const scaleX =
+    Math.abs(dGameX) > 1.0
+      ? Number(((p2Map.mapX - p1Map.mapX) / dGameX).toFixed(8))
+      : fallbackScale.scaleX;
+
+  let scaleY = fallbackScale.scaleY;
+  if (Math.abs(dGameY) > 1.0) {
+    if (projectionMode === 'mercator') {
+      const dMercDegY = latToMercatorDegY(p2Map.mapY) - latToMercatorDegY(p1Map.mapY);
+      scaleY = Number((dMercDegY / dGameY).toFixed(8));
+    } else {
+      scaleY = Number(((p2Map.mapY - p1Map.mapY) / dGameY).toFixed(8));
+    }
+  }
+
+  return { scaleX, scaleY };
+}
+
+/**
+ * Calcula automaticamente a calibração entre as dimensões do mundo 3D do jogo
+ * (ex: [-2000..2000] ou [-3000..3000]) e os bounds geográficos/tiles do mapa web carregado (MapGenie / JeanRopke).
+ */
+export function computeCalibrationFromBounds(
+  world: WorldDimensions,
+  bounds: MapGeoBounds,
+  preserveAdjust?: { adjustOffsetX?: number; adjustOffsetY?: number }
+): CalibrationConfig | null {
+  const worldW = world.maxX - world.minX;
+  const worldH = world.maxY - world.minY;
+  const mapW = bounds.east - bounds.west;
+  const mapH = bounds.north - bounds.south;
+  if (!Number.isFinite(worldW) || !Number.isFinite(worldH) || Math.abs(worldW) < 1e-6 || Math.abs(worldH) < 1e-6) {
+    return null;
+  }
+  if (!Number.isFinite(mapW) || !Number.isFinite(mapH) || Math.abs(mapW) < 1e-6 || Math.abs(mapH) < 1e-6) {
+    return null;
+  }
+
+  const isMercator =
+    Boolean(bounds.crsType && bounds.crsType.toUpperCase().includes('3857')) &&
+    Math.abs(bounds.north) <= 90 &&
+    Math.abs(bounds.south) <= 90 &&
+    Math.abs(bounds.east) <= 360 &&
+    Math.abs(bounds.west) <= 360;
+
+  const scaleX = mapW / worldW;
+  const worldCenterX = (world.minX + world.maxX) / 2;
+  const worldCenterY = (world.minY + world.maxY) / 2;
+  const mapCenterX = (bounds.west + bounds.east) / 2;
+
+  let scaleY: number;
+  let mapCenterY: number;
+  if (isMercator) {
+    const mercSouthDeg = latToMercatorDegY(bounds.south);
+    const mercNorthDeg = latToMercatorDegY(bounds.north);
+    scaleY = (mercNorthDeg - mercSouthDeg) / worldH;
+    mapCenterY = mercatorDegYToLat((mercSouthDeg + mercNorthDeg) / 2);
+  } else {
+    scaleY = mapH / worldH;
+    mapCenterY = (bounds.south + bounds.north) / 2;
+  }
+
+  return {
+    scaleX: Number(scaleX.toFixed(8)),
+    scaleY: Number(scaleY.toFixed(8)),
+    baseGameX: Number(worldCenterX.toFixed(4)),
+    baseGameY: Number(worldCenterY.toFixed(4)),
+    baseMapX: Number(mapCenterX.toFixed(6)),
+    baseMapY: Number(mapCenterY.toFixed(6)),
+    adjustOffsetX: preserveAdjust?.adjustOffsetX ?? 0,
+    adjustOffsetY: preserveAdjust?.adjustOffsetY ?? 0,
+    projectionMode: isMercator ? 'mercator' : 'linear',
+    worldBounds: { ...world },
+    mapBounds: { ...bounds }
   };
 }

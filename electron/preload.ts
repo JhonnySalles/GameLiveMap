@@ -8,8 +8,21 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   getMapEngineInfo: () => ipcRenderer.invoke('map:get-engine-info'),
   openMapDevTools: () => ipcRenderer.invoke('map:open-devtools'),
   showMapToast: (message: string, borderColor?: string) => ipcRenderer.invoke('map:show-toast', message, borderColor),
+  setMapProximityBanner: (payload: {
+    visible: boolean;
+    id?: string;
+    label?: string;
+    distancePx?: number;
+    extraCount?: number;
+    borderColor?: string | null;
+  }) => ipcRenderer.invoke('map:set-proximity-banner', payload),
+  onMapProximityBannerDismissed: (cb: () => void) => {
+    ipcRenderer.on('map:proximity-banner-dismissed', () => cb());
+  },
   findNearbyMarkers: (payload: { mapX: number; mapY: number; radiusPx: number; onlyActive: boolean }) =>
     ipcRenderer.invoke('map:find-nearby-markers', payload),
+  setMapProximityRadius: (payload: { visible: boolean; radiusPx: number; activeColor?: string | null }) =>
+    ipcRenderer.invoke('map:set-proximity-radius', payload),
   setDrawerWidth: (widthPx: number) => ipcRenderer.invoke('map:set-drawer-width', widthPx),
   centerMapOnPlayer: () => ipcRenderer.invoke('map:center-player'),
   updateMapMarker: (payload: {
@@ -18,13 +31,23 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     angle?: number;
     iconFileName?: string;
     anchorBottom?: boolean;
+    radiusVisible?: boolean;
+    radiusPx?: number;
+    radiusColor?: string;
   }) => ipcRenderer.invoke('map:update-marker', payload),
   setMapIcon: (payload: { iconFileName: string; anchorBottom?: boolean }) =>
     ipcRenderer.invoke('map:set-icon', payload),
-  plotTestMarker: (payload: { iconFileName: string; anchorBottom?: boolean }) =>
-    ipcRenderer.invoke('map:plot-test-marker', payload),
+  plotTestMarker: (payload: {
+    iconFileName: string;
+    anchorBottom?: boolean;
+    radiusVisible?: boolean;
+    radiusPx?: number;
+  }) => ipcRenderer.invoke('map:plot-test-marker', payload),
   onMapMarkerDragged: (cb: (pos: { mapX: number; mapY: number }) => void) => {
     ipcRenderer.on('map:marker-dragged', (_event, data) => cb(data));
+  },
+  onMapProximityRecheck: (cb: () => void) => {
+    ipcRenderer.on('map:proximity-recheck', () => cb());
   },
   onMapEngineInfo: (cb: (info: { detected: boolean; engine: string; center?: { mapX: number; mapY: number } }) => void) => {
     ipcRenderer.on('map:engine-info', (_event, data) => cb(data));
@@ -49,5 +72,9 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     ipcRenderer.on('worker:event', (_event, data) => callback(data));
   },
   saveProfiles: (profiles: unknown[]) => ipcRenderer.invoke('storage:save-profiles', profiles),
-  loadProfiles: () => ipcRenderer.invoke('storage:load-profiles')
+  loadProfiles: () => ipcRenderer.invoke('storage:load-profiles'),
+  listGamePresets: () => ipcRenderer.invoke('presets:list'),
+  saveGamePreset: (preset: unknown) => ipcRenderer.invoke('presets:save', preset),
+  deleteGamePreset: (fileName: string) => ipcRenderer.invoke('presets:delete', fileName),
+  openGamePresetsFolder: () => ipcRenderer.invoke('presets:open-folder')
 });

@@ -2,6 +2,7 @@ import {
   CalibrationConfig,
   EmulatorType,
   MemoryConfig,
+  WorldDimensions,
   createDefaultCalibrationConfig,
   createDefaultMemoryConfig
 } from './telemetry.model';
@@ -45,6 +46,10 @@ export interface GameProfile {
   port: number;
   executablePath?: string;
   gameId: string;
+  gameHash?: string;
+  presetId?: string;
+  worldDimensions?: WorldDimensions;
+  autoFitWorldBounds?: boolean;
   playerIconId: string;
   memoryConfig: MemoryConfig;
   calibration: CalibrationConfig;

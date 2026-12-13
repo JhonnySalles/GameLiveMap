@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "gtavcs-ps2-usa-slus21590",
+  "title": "Grand Theft Auto - Vice City Stories",
+  "gameId": "SLUS-21590",
+  "version": "1.00",
+  "platform": "PS2",
+  "emulator": "pcsx2",
+  "hashes": {
+    "elfName": "SLUS_215.90",
+    "elfMd5": "6e1ae8bcc8b0035ef94bf38083f80fc8",
+    "elfSha1": "d1832508caf0990c2291c0f255c96a889cce9f88",
+    "raMd5": "d43171726357563f7bce32a28a14462b"
+  },
+  "memoryConfig": {
+    "resolverType": "gtavcs-renderware",
+    "addressHex": "0x004E4910",
+    "isPointer": true,
+    "matrixPointerOffset": "",
+    "offsetX": "0x30",
+    "offsetY": "0x34",
+    "offsetZ": "0x38",
+    "offsetAngle": "",
+    "offsetForwardX": "0x10",
+    "offsetForwardY": "0x14",
+    "inVehicleFlagOffset": "0x8C4",
+    "inVehicleFlagMask": 255,
+    "vehiclePointerOffset": "0x480",
+    "remotePointerAddressHex": "0x004E4914",
+    "dataType": "float32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": -2000,
+    "maxX": 2000,
+    "minY": -2000,
+    "maxY": 2000,
+    "width": 4000,
+    "height": 4000,
+    "tileGrid": {
+      "cols": 8,
+      "rows": 8,
+      "tileSize": 500
+    },
+    "landmarks": [
+      {
+        "name": "Fort Baxter Air Base — Mainland (Início do Jogo)",
+        "x": -1680.0,
+        "y": -230.0,
+        "z": 14.8
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto-vice-city/maps/vice-city",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Vice City",
+      "url": "https://mapgenie.io/grand-theft-auto-vice-city/maps/vice-city",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "jeanropke",
+      "name": "JeanRopke — GTA VCS Interactive Map",
+      "url": "https://jeanropke.github.io/GTAVCSMap/",
+      "autoFitToMapBounds": true
+    }
+  ],
+  "notes": "Ponteiro estático CWorld::Players[0].m_pPed (0x004E4910) na engine Rockstar Leeds PS2 (SLUS_215.90 v1.00 NTSC-U) com CMatrix inline (+0x30/+0x34/+0x38 e forward +0x10/+0x14), máquina de estados de veículo IsPedInVehicle (+0x8C4 -> +0x480 e RC 0x004E4914) e grade CRadar 8x8 de 500x500 (-2000 a +2000)."
+}
+
