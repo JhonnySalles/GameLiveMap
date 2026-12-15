@@ -23,7 +23,9 @@ import {
   computeCalibrationFromBounds,
   computeRadiusMapDeltas,
   computeScaleFromTwoPoints,
-  projectGameToMap
+  isPlaceholderGlobalMercatorBounds,
+  projectGameToMap,
+  stepScaleValue
 } from '../../core/models/telemetry.model';
 import { GamePresetService } from '../../core/services/game-preset.service';
 import { HistoryService } from '../../core/services/history.service';
@@ -98,6 +100,8 @@ export class MapHubComponent implements OnDestroy {
   private pendingPillItem: NearbyMapMarker | null = null;
   private proximityBannerDismissed = false;
   private preserveRestoredTestCoords = false;
+  private calibrationOrigin: 'default' | 'preset' | 'history' = 'default';
+  private pendingPresetCenterFromBounds = false;
 
   // Campos auxiliares do Scanner de Memória (item 1.5)
   readonly scanExactValue = signal<string>('0');
@@ -197,10 +201,12 @@ export class MapHubComponent implements OnDestroy {
         const newOffsetX = Number((mapX - unadjusted.mapX).toFixed(5));
         const newOffsetY = Number((mapY - unadjusted.mapY).toFixed(5));
 
+        this.pendingPresetCenterFromBounds = false;
         this.lastPlottedMapPos.set({ mapX, mapY });
         this.hasPlottedMarker.set(true);
         this.activeProfile.update((p) => ({
           ...p,
+          autoFitWorldBounds: false,
           calibration: {
             ...p.calibration,
             adjustOffsetX: newOffsetX,
@@ -371,6 +377,8 @@ export class MapHubComponent implements OnDestroy {
   }
 
   applyPreset(preset: QuickMapPreset, openImmediately = true): void {
+    this.calibrationOrigin = 'default';
+    this.pendingPresetCenterFromBounds = false;
     this.activeProfile.update((p) => ({
       ...p,
       title: preset.title,
@@ -514,12 +522,34 @@ export class MapHubComponent implements OnDestroy {
         gameTitle: status.gameTitle
       });
       if (matched) {
-        this.applyGamePreset(matched, { notifyUser: false });
-        this.notify(
-          `Jogo identificado: ${matched.title} (${status.gameId || matched.gameId}${
-            status.gameHash ? ' • Hash ' + status.gameHash : ''
-          }) — ponteiro e dimensões aplicados!`
-        );
+        if (
+          this.calibrationOrigin === 'history' &&
+          this.isHistoryCompatibleWithPreset(p, matched)
+        ) {
+          this.selectedPresetId.set(p.presetId || matched.id);
+          this.activeProfile.update((curr) => ({
+            ...curr,
+            presetId: curr.presetId || matched.id,
+            gameId: status.gameId ?? curr.gameId ?? matched.gameId,
+            gameHash:
+              status.gameHash ??
+              curr.gameHash ??
+              matched.hashes.pcsx2Uuid ??
+              matched.hashes.crc32
+          }));
+          this.notify(
+            `Jogo identificado: ${matched.title} (${status.gameId || matched.gameId}${
+              status.gameHash ? ' • Hash ' + status.gameHash : ''
+            }) — escala e calibração do histórico mantidas!`
+          );
+        } else {
+          this.applyGamePreset(matched, { notifyUser: false });
+          this.notify(
+            `Jogo identificado: ${matched.title} (${status.gameId || matched.gameId}${
+              status.gameHash ? ' • Hash ' + status.gameHash : ''
+            }) — ponteiro e dimensões aplicados!`
+          );
+        }
       } else {
         this.notify(
           `Vínculo validado (${emu.toUpperCase()}${status.gameId ? ' • ' + status.gameId : ''}${
@@ -594,14 +624,20 @@ export class MapHubComponent implements OnDestroy {
     field: 'scaleX' | 'scaleY' | 'adjustOffsetX' | 'adjustOffsetY',
     rawValue: number | string
   ): void {
-    const val = Number(rawValue);
+    const normalizedRaw =
+      typeof rawValue === 'string' ? rawValue.trim().replace(',', '.') : rawValue;
+    if (normalizedRaw === '' || normalizedRaw === null || normalizedRaw === undefined) {
+      return;
+    }
+    const val = Number(normalizedRaw);
     if (!Number.isFinite(val)) {
       return;
     }
+    this.pendingPresetCenterFromBounds = false;
     const isScaleChange = field === 'scaleX' || field === 'scaleY';
     this.activeProfile.update((p) => ({
       ...p,
-      autoFitWorldBounds: isScaleChange ? false : p.autoFitWorldBounds,
+      autoFitWorldBounds: false,
       calibration: {
         ...p.calibration,
         [field]: val
@@ -612,10 +648,27 @@ export class MapHubComponent implements OnDestroy {
     }
   }
 
+  stepCalibrationScale(field: 'scaleX' | 'scaleY', direction: 1 | -1): void {
+    const current = this.activeProfile().calibration[field];
+    const nextVal = stepScaleValue(current, direction);
+    this.updateCalibrationField(field, nextVal);
+  }
+
+  onScaleInputKeydown(field: 'scaleX' | 'scaleY', event: KeyboardEvent): void {
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.stepCalibrationScale(field, 1);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.stepCalibrationScale(field, -1);
+    }
+  }
+
   multiplyCalibrationScale(factor: number): void {
     if (!Number.isFinite(factor) || factor === 0) {
       return;
     }
+    this.pendingPresetCenterFromBounds = false;
     const tel = this.bridge.telemetry();
     const pos = this.projectedPosition();
     this.activeProfile.update((p) => {
@@ -637,8 +690,8 @@ export class MapHubComponent implements OnDestroy {
         calibration: {
           ...cal,
           ...nextBase,
-          scaleX: Number((cal.scaleX * factor).toFixed(8)),
-          scaleY: Number((cal.scaleY * factor).toFixed(8))
+          scaleX: Number((cal.scaleX * factor).toFixed(10)),
+          scaleY: Number((cal.scaleY * factor).toFixed(10))
         }
       };
     });
@@ -646,7 +699,13 @@ export class MapHubComponent implements OnDestroy {
     if (this.activeProfile().alerts?.enableProximityAlerts) {
       this.syncProximityRadiusOverlay(this.activeProximityMarker()?.color ?? null);
     }
-    this.notify(`Escala multiplicada por ×${factor}: X=${updated.scaleX}, Y=${updated.scaleY}`);
+    const factorLabel =
+      Math.abs(factor - 1 / 3) < 1e-6
+        ? '÷3'
+        : Math.abs(factor - 0.5) < 1e-6
+          ? '÷2'
+          : `×${Number(factor.toFixed(4))}`;
+    this.notify(`Escala ajustada (${factorLabel}): X=${updated.scaleX}, Y=${updated.scaleY}`);
   }
 
   captureMemoryPointAsBase(): void {
@@ -770,6 +829,60 @@ export class MapHubComponent implements OnDestroy {
     if (this.isDesktop && window.gameLiveMapDesktop?.setMapKeepIconVisible) {
       void window.gameLiveMapDesktop.setMapKeepIconVisible(flag);
     }
+    // Se não houver telemetria contínua ativa mas já houver marcador plotado, atualiza também via updateMapMarker
+    if (flag && this.isDesktop && this.mapLoaded() && !this.projectedPosition()) {
+      const fallbackPos = this.lastPlottedMapPos();
+      if (fallbackPos && window.gameLiveMapDesktop?.updateMapMarker) {
+        const icon = this.getSelectedIconOption();
+        const alerts = this.activeProfile().alerts;
+        const radiusCfg = this.getCurrentRadiusDeltas(fallbackPos.mapY);
+        void window.gameLiveMapDesktop.updateMapMarker({
+          mapX: fallbackPos.mapX,
+          mapY: fallbackPos.mapY,
+          iconFileName: icon.fileName,
+          anchorBottom: icon.anchorBottom,
+          radiusVisible: !!alerts?.enableProximityAlerts,
+          radiusDistance: radiusCfg.radiusDistance,
+          deltaMapX: radiusCfg.deltaMapX,
+          deltaMapY: radiusCfg.deltaMapY,
+          keepIconVisible: true
+        });
+      }
+    }
+  }
+
+  private isHistoryCompatibleWithPreset(
+    profile: GameProfile,
+    preset: GamePresetManifest
+  ): boolean {
+    const normCode = (v?: string) => (v || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    if (profile.presetId && profile.presetId === preset.id) {
+      return true;
+    }
+    const pCode = normCode(profile.gameId);
+    const mCode = normCode(preset.gameId);
+    if (pCode && mCode) {
+      return pCode === mCode;
+    }
+    const pHash = (profile.gameHash || '').trim().toLowerCase();
+    if (pHash) {
+      const presetHashes = [
+        preset.hashes.pcsx2Uuid,
+        preset.hashes.crc32,
+        preset.hashes.elfMd5,
+        preset.hashes.elfSha1,
+        preset.hashes.raMd5
+      ]
+        .filter((h): h is string => Boolean(h))
+        .map((h) => h.trim().toLowerCase());
+      if (presetHashes.length > 0) {
+        return presetHashes.includes(pHash);
+      }
+    }
+    if (profile.presetId && profile.presetId !== preset.id) {
+      return false;
+    }
+    return true;
   }
 
   private buildHistorySnapshot(): GameProfile {
@@ -778,6 +891,7 @@ export class MapHubComponent implements OnDestroy {
     return {
       ...curr,
       presetId: resolvedPresetId || undefined,
+      autoFitWorldBounds: false,
       keepIconVisible: Boolean(curr.keepIconVisible),
       scannerConfig: {
         startHex: this.scanStartHex(),
@@ -798,8 +912,11 @@ export class MapHubComponent implements OnDestroy {
       ? this.historyService.saveAsNew(snapshot)
       : this.historyService.saveProfile(snapshot);
 
+    this.calibrationOrigin = 'history';
+    this.pendingPresetCenterFromBounds = false;
     this.activeProfile.set({
       ...structuredClone(saved),
+      autoFitWorldBounds: false,
       emulator: currentSession.emulator ?? 'pcsx2',
       host: currentSession.host ?? '127.0.0.1',
       port: currentSession.port ?? 28011,
@@ -813,18 +930,22 @@ export class MapHubComponent implements OnDestroy {
     const normalized = this.historyService.normalizeProfile(structuredClone(item));
     const emulatorConnected = this.bridge.status().connected;
 
+    this.calibrationOrigin = 'history';
+    this.pendingPresetCenterFromBounds = false;
+
     const nextProfile: GameProfile = {
       ...normalized,
+      autoFitWorldBounds: false,
       emulator: currentSession.emulator ?? 'pcsx2',
       host: currentSession.host ?? '127.0.0.1',
       port: currentSession.port ?? 28011,
       executablePath: currentSession.executablePath ?? '',
       gameId:
-        emulatorConnected && currentSession.gameId
+        emulatorConnected && currentSession.gameId && !normalized.gameId
           ? currentSession.gameId
           : (normalized.gameId ?? currentSession.gameId ?? ''),
       gameHash:
-        emulatorConnected && currentSession.gameHash
+        emulatorConnected && currentSession.gameHash && !normalized.gameHash
           ? currentSession.gameHash
           : (normalized.gameHash ?? currentSession.gameHash)
     };
@@ -929,7 +1050,7 @@ export class MapHubComponent implements OnDestroy {
     if (!info.detected) {
       return;
     }
-    if (info.mapBounds) {
+    if (info.mapBounds && !isPlaceholderGlobalMercatorBounds(info.mapBounds)) {
       this.tryAutoFitCalibration(info.mapBounds, false);
     }
     this.syncRestoredProfileStateToMap();
@@ -998,6 +1119,7 @@ export class MapHubComponent implements OnDestroy {
     preset: GamePresetManifest,
     opts?: { notifyUser?: boolean; openRecommendedUrl?: string }
   ): void {
+    this.calibrationOrigin = 'preset';
     this.selectedPresetId.set(preset.id);
     const curr = this.activeProfile();
     const normalizeUrl = (u?: string) => (u || '').trim().replace(/\/+$/, '').toLowerCase();
@@ -1026,7 +1148,10 @@ export class MapHubComponent implements OnDestroy {
       ((isGenericUrl || switchedDifferentGame) && preset.defaultMapUrl ? preset.defaultMapUrl : curr.mapUrl);
     const urlChanged = normalizeUrl(nextUrl) !== currNorm;
     const providerKey = normalizeProviderKey(nextUrl || curr.provider);
-    const savedCal = preset.mapCalibrations?.[providerKey];
+    const matchedRec = (preset.recommendedMaps ?? []).find(
+      (m) => normalizeUrl(m.url) === normalizeUrl(nextUrl)
+    );
+    const savedCal = preset.mapCalibrations?.[providerKey] ?? matchedRec?.calibration;
 
     const world: WorldDimensions = {
       minX: preset.worldDimensions.minX,
@@ -1040,11 +1165,40 @@ export class MapHubComponent implements OnDestroy {
     let nextCalibration = savedCal ? structuredClone(savedCal) : curr.calibration;
     const autoFit = !savedCal;
     const liveBounds = !urlChanged ? this.mapEngineInfo().mapBounds : undefined;
-    if (autoFit && liveBounds) {
-      const fitted = computeCalibrationFromBounds(world, liveBounds);
-      if (fitted) {
-        nextCalibration = fitted;
+    const isUnanchoredPresetScale = Boolean(
+      savedCal &&
+        !savedCal.mapBounds &&
+        savedCal.baseMapX === 0 &&
+        savedCal.baseMapY === 0 &&
+        savedCal.adjustOffsetX === 0 &&
+        savedCal.adjustOffsetY === 0
+    );
+
+    if (autoFit) {
+      this.pendingPresetCenterFromBounds = false;
+      if (liveBounds) {
+        const fitted = computeCalibrationFromBounds(world, liveBounds);
+        if (fitted) {
+          nextCalibration = fitted;
+        }
       }
+    } else if (isUnanchoredPresetScale) {
+      if (liveBounds && !isPlaceholderGlobalMercatorBounds(liveBounds)) {
+        const fitted = computeCalibrationFromBounds(world, liveBounds);
+        if (fitted) {
+          nextCalibration = {
+            ...fitted,
+            scaleX: nextCalibration.scaleX,
+            scaleY: nextCalibration.scaleY,
+            projectionMode: nextCalibration.projectionMode ?? fitted.projectionMode
+          };
+        }
+        this.pendingPresetCenterFromBounds = false;
+      } else {
+        this.pendingPresetCenterFromBounds = true;
+      }
+    } else {
+      this.pendingPresetCenterFromBounds = false;
     }
 
     const nextMemory = structuredClone(preset.memoryConfig);
@@ -1132,7 +1286,40 @@ export class MapHubComponent implements OnDestroy {
 
   private tryAutoFitCalibration(bounds: MapGeoBounds, forceResetAdjust: boolean): void {
     const p = this.activeProfile();
-    if (!p.worldDimensions || (!p.autoFitWorldBounds && !forceResetAdjust)) {
+    if (!p.worldDimensions) {
+      return;
+    }
+    if (forceResetAdjust) {
+      this.calibrationOrigin = 'default';
+      this.pendingPresetCenterFromBounds = false;
+    } else if (this.calibrationOrigin === 'history') {
+      return;
+    }
+
+    if (!forceResetAdjust && this.pendingPresetCenterFromBounds) {
+      const fittedCenter = computeCalibrationFromBounds(p.worldDimensions, bounds);
+      if (fittedCenter) {
+        this.pendingPresetCenterFromBounds = false;
+        this.activeProfile.update((curr) => ({
+          ...curr,
+          autoFitWorldBounds: false,
+          calibration: {
+            ...fittedCenter,
+            scaleX: curr.calibration.scaleX,
+            scaleY: curr.calibration.scaleY,
+            adjustOffsetX: curr.calibration.adjustOffsetX,
+            adjustOffsetY: curr.calibration.adjustOffsetY,
+            projectionMode: curr.calibration.projectionMode ?? fittedCenter.projectionMode
+          }
+        }));
+        if (this.activeProfile().alerts?.enableProximityAlerts) {
+          this.syncProximityRadiusOverlay(this.activeProximityMarker()?.color ?? null);
+        }
+      }
+      return;
+    }
+
+    if (!p.autoFitWorldBounds && !forceResetAdjust) {
       return;
     }
     const cal = computeCalibrationFromBounds(
@@ -1319,7 +1506,7 @@ export class MapHubComponent implements OnDestroy {
     } else {
       this.hasPlottedMarker.set(true);
       this.lastPlottedMapPos.set({ mapX: x, mapY: y });
-      this.syncProximityRadiusOverlay();
+      this.syncProximityRadiusOverlay(undefined, y);
       this.notify(`Ponto plotado na API do mapa em (${x}, ${y}).`);
       if (alerts?.enableProximityAlerts) {
         void this.checkNearbyMarkerAlerts(x, y, true);
@@ -1362,7 +1549,7 @@ export class MapHubComponent implements OnDestroy {
       if (center) {
         this.lastPlottedMapPos.set({ mapX: center.mapX, mapY: center.mapY });
       }
-      this.syncProximityRadiusOverlay();
+      this.syncProximityRadiusOverlay(undefined, center?.mapY);
       this.notify('Ícone plotado pela API do mapa! Arraste-o para ajustar.');
       if (center && alerts?.enableProximityAlerts) {
         void this.checkNearbyMarkerAlerts(center.mapX, center.mapY, true);
@@ -1598,7 +1785,11 @@ export class MapHubComponent implements OnDestroy {
   } {
     const profile = this.activeProfile();
     const radiusDistance = profile.alerts?.radiusDistance ?? 120;
-    const lat = refLat ?? this.projectedPosition()?.mapY ?? this.lastPlottedMapPos()?.mapY;
+    const lat =
+      refLat ??
+      this.projectedPosition()?.mapY ??
+      this.lastPlottedMapPos()?.mapY ??
+      this.mapEngineInfo().center?.mapY;
     const deltas = computeRadiusMapDeltas(
       radiusDistance,
       profile.calibration,
@@ -1612,7 +1803,7 @@ export class MapHubComponent implements OnDestroy {
     };
   }
 
-  private syncProximityRadiusOverlay(activeColor?: string | null): void {
+  private syncProximityRadiusOverlay(activeColor?: string | null, refLat?: number): void {
     if (!this.isDesktop || !window.gameLiveMapDesktop?.setMapProximityRadius) {
       return;
     }
@@ -1622,7 +1813,7 @@ export class MapHubComponent implements OnDestroy {
       this.projectedPosition() !== null ||
       this.lastPlottedMapPos() !== null;
     const visible = !!alerts?.enableProximityAlerts && this.mapLoaded() && hasMarker;
-    const radiusCfg = this.getCurrentRadiusDeltas();
+    const radiusCfg = this.getCurrentRadiusDeltas(refLat);
     void window.gameLiveMapDesktop.setMapProximityRadius({
       visible,
       radiusDistance: radiusCfg.radiusDistance,

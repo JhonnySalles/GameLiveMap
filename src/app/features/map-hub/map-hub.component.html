@@ -803,21 +803,69 @@
           </div>
           <div>
             <label>Escala X</label>
-            <input
-              type="number"
-              step="any"
-              [ngModel]="activeProfile().calibration.scaleX"
-              (ngModelChange)="updateCalibrationField('scaleX', $event)"
-            />
+            <div class="scale-stepper">
+              <input
+                type="number"
+                step="any"
+                class="no-native-spin"
+                [ngModel]="activeProfile().calibration.scaleX"
+                (ngModelChange)="updateCalibrationField('scaleX', $event)"
+                (keydown)="onScaleInputKeydown('scaleX', $event)"
+              />
+              <div class="scale-stepper-btns">
+                <button
+                  type="button"
+                  class="scale-step-btn"
+                  title="Aumentar Escala X na casa mais significativa"
+                  aria-label="Aumentar Escala X"
+                  (click)="stepCalibrationScale('scaleX', 1)"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  class="scale-step-btn"
+                  title="Diminuir Escala X na casa mais significativa"
+                  aria-label="Diminuir Escala X"
+                  (click)="stepCalibrationScale('scaleX', -1)"
+                >
+                  ▼
+                </button>
+              </div>
+            </div>
           </div>
           <div>
             <label>Escala Y</label>
-            <input
-              type="number"
-              step="any"
-              [ngModel]="activeProfile().calibration.scaleY"
-              (ngModelChange)="updateCalibrationField('scaleY', $event)"
-            />
+            <div class="scale-stepper">
+              <input
+                type="number"
+                step="any"
+                class="no-native-spin"
+                [ngModel]="activeProfile().calibration.scaleY"
+                (ngModelChange)="updateCalibrationField('scaleY', $event)"
+                (keydown)="onScaleInputKeydown('scaleY', $event)"
+              />
+              <div class="scale-stepper-btns">
+                <button
+                  type="button"
+                  class="scale-step-btn"
+                  title="Aumentar Escala Y na casa mais significativa"
+                  aria-label="Aumentar Escala Y"
+                  (click)="stepCalibrationScale('scaleY', 1)"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  class="scale-step-btn"
+                  title="Diminuir Escala Y na casa mais significativa"
+                  aria-label="Diminuir Escala Y"
+                  (click)="stepCalibrationScale('scaleY', -1)"
+                >
+                  ▼
+                </button>
+              </div>
+            </div>
           </div>
         </div>
         <div class="preset-grid mt-sm">
@@ -852,6 +900,22 @@
             (click)="multiplyCalibrationScale(2)"
           >
             Escala ×2
+          </button>
+          <button
+            type="button"
+            class="btn-chip"
+            title="Reduz a velocidade de deslocamento no mapa em 3 vezes mantendo a posição atual"
+            (click)="multiplyCalibrationScale(1 / 3)"
+          >
+            Escala ÷3
+          </button>
+          <button
+            type="button"
+            class="btn-chip"
+            title="Triplica a velocidade de deslocamento no mapa mantendo a posição atual"
+            (click)="multiplyCalibrationScale(3)"
+          >
+            Escala ×3
           </button>
           <button type="button" class="btn-primary" (click)="plotTestMarkerOnMap()">
             Plotar no Centro

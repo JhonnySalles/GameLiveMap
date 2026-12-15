@@ -3,10 +3,24 @@ import {
   computeCalibrationFromBounds,
   computeRadiusMapDeltas,
   createDefaultCalibrationConfig,
-  projectGameToMap
+  isPlaceholderGlobalMercatorBounds,
+  projectGameToMap,
+  stepScaleValue
 } from './telemetry.model';
 
 describe('TelemetryModel & Map-Distance Radius', () => {
+  it('deve incrementar e decrementar escala pela casa mais significativa (stepScaleValue)', () => {
+    expect(stepScaleValue(0.00009, -1)).toBe(0.00008);
+    expect(stepScaleValue(0.00009, 1)).toBe(0.0001);
+    expect(stepScaleValue(0.0001, -1)).toBe(0.00009);
+    expect(stepScaleValue(0.000155151, 1)).toBe(0.000255151);
+    expect(stepScaleValue(0.000155151, -1)).toBe(0.000055151);
+    expect(stepScaleValue(1.0015, 1)).toBe(2.0015);
+    expect(stepScaleValue(1.0015, -1)).toBe(0.0015);
+    expect(stepScaleValue(-0.00009, 1)).toBe(-0.00008);
+    expect(stepScaleValue(-0.0001, 1)).toBe(-0.00009);
+  });
+
   it('deve converter radiusDistance para deltas exatos em modo linear', () => {
     const cal: CalibrationConfig = {
       ...createDefaultCalibrationConfig(),
@@ -47,6 +61,47 @@ describe('TelemetryModel & Map-Distance Radius', () => {
     const cal = createDefaultCalibrationConfig();
     const deltas = computeRadiusMapDeltas(120, cal);
     expect(deltas).toEqual({ deltaMapX: 0, deltaMapY: 0 });
+  });
+
+  it('deve rejeitar bounds globais padrao EPSG:3857 (-180..180) evitando inflar escala e raio', () => {
+    const globalMercator = {
+      west: -180,
+      east: 180,
+      south: -85.051129,
+      north: 85.051129,
+      crsType: 'EPSG:3857'
+    };
+    const world = { minX: -3000, maxX: 3000, minY: -3000, maxY: 3000, width: 6000, height: 6000 };
+
+    expect(isPlaceholderGlobalMercatorBounds(globalMercator)).toBeTrue();
+    expect(computeCalibrationFromBounds(world, globalMercator)).toBeNull();
+    expect(computeRadiusMapDeltas(120, createDefaultCalibrationConfig(), globalMercator)).toEqual({
+      deltaMapX: 0,
+      deltaMapY: 0
+    });
+  });
+
+  it('deve calcular escala e deltas exatos para os tile bounds reais do GTA San Andreas no MapGenie', () => {
+    const world = { minX: -3000, maxX: 3000, minY: -3000, maxY: 3000, width: 6000, height: 6000 };
+    const gtaSaTileBounds = {
+      west: -1.40625,
+      east: 0,
+      south: 0,
+      north: 1.4061088,
+      crsType: 'EPSG:3857'
+    };
+
+    expect(isPlaceholderGlobalMercatorBounds(gtaSaTileBounds)).toBeFalse();
+    const cal = computeCalibrationFromBounds(world, gtaSaTileBounds)!;
+    expect(cal).not.toBeNull();
+    expect(cal.scaleX).toBeCloseTo(1.40625 / 6000, 8);
+
+    const pPlayer = projectGameToMap(2027.043, 996.058, cal);
+    const pNorth = projectGameToMap(2027.043, 996.058 + 120, cal);
+    const deltas = computeRadiusMapDeltas(120, cal, gtaSaTileBounds, pPlayer.mapY);
+
+    expect(deltas.deltaMapX).toBeCloseTo(120 * (1.40625 / 6000), 7);
+    expect(deltas.deltaMapY).toBeCloseTo(Math.abs(pNorth.mapY - pPlayer.mapY), 7);
   });
 });
 

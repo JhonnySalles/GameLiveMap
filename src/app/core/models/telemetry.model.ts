@@ -188,20 +188,31 @@ export function computeScaleFromTwoPoints(
 
   const scaleX =
     Math.abs(dGameX) > 1.0
-      ? Number(((p2Map.mapX - p1Map.mapX) / dGameX).toFixed(8))
+      ? Number(((p2Map.mapX - p1Map.mapX) / dGameX).toFixed(10))
       : fallbackScale.scaleX;
 
   let scaleY = fallbackScale.scaleY;
   if (Math.abs(dGameY) > 1.0) {
     if (projectionMode === 'mercator') {
       const dMercDegY = latToMercatorDegY(p2Map.mapY) - latToMercatorDegY(p1Map.mapY);
-      scaleY = Number((dMercDegY / dGameY).toFixed(8));
+      scaleY = Number((dMercDegY / dGameY).toFixed(10));
     } else {
-      scaleY = Number(((p2Map.mapY - p1Map.mapY) / dGameY).toFixed(8));
+      scaleY = Number(((p2Map.mapY - p1Map.mapY) / dGameY).toFixed(10));
     }
   }
 
   return { scaleX, scaleY };
+}
+
+export function isPlaceholderGlobalMercatorBounds(bounds?: MapGeoBounds | null): boolean {
+  if (!bounds) {
+    return false;
+  }
+  return (
+    Boolean(bounds.crsType && bounds.crsType.toUpperCase().includes('3857')) &&
+    Math.abs(bounds.east - bounds.west) >= 350 &&
+    Math.abs(bounds.north - bounds.south) >= 160
+  );
 }
 
 /**
@@ -213,6 +224,9 @@ export function computeCalibrationFromBounds(
   bounds: MapGeoBounds,
   preserveAdjust?: { adjustOffsetX?: number; adjustOffsetY?: number }
 ): CalibrationConfig | null {
+  if (isPlaceholderGlobalMercatorBounds(bounds)) {
+    return null;
+  }
   const worldW = world.maxX - world.minX;
   const worldH = world.maxY - world.minY;
   const mapW = bounds.east - bounds.west;
@@ -249,8 +263,8 @@ export function computeCalibrationFromBounds(
   }
 
   return {
-    scaleX: Number(scaleX.toFixed(8)),
-    scaleY: Number(scaleY.toFixed(8)),
+    scaleX: Number(scaleX.toFixed(10)),
+    scaleY: Number(scaleY.toFixed(10)),
     baseGameX: Number(worldCenterX.toFixed(4)),
     baseGameY: Number(worldCenterY.toFixed(4)),
     baseMapX: Number(mapCenterX.toFixed(6)),
@@ -299,7 +313,7 @@ export function computeRadiusMapDeltas(
   }
 
   const effectiveBounds = cal.mapBounds ?? mapBounds;
-  if (effectiveBounds) {
+  if (effectiveBounds && !isPlaceholderGlobalMercatorBounds(effectiveBounds)) {
     const mapW = Math.abs(effectiveBounds.east - effectiveBounds.west);
     const mapH = Math.abs(effectiveBounds.north - effectiveBounds.south);
     if (mapW > 1e-6 && mapH > 1e-6) {
@@ -331,3 +345,39 @@ export function computeRadiusMapDeltas(
 
   return { deltaMapX: 0, deltaMapY: 0 };
 }
+
+/**
+ * Incrementa ou decrementa um valor de escala na ordem de grandeza do maior numeral
+ * significativo (limitado à casa das unidades `<= 1`), evitando saltos de ±1 em escalas decimais.
+ */
+export function stepScaleValue(value: number, direction: 1 | -1): number {
+  const dir = direction >= 0 ? 1 : -1;
+  if (!Number.isFinite(value) || value === 0) {
+    return dir * 0.00001;
+  }
+
+  const abs = Math.abs(value);
+  const expParts = abs.toExponential(12).split('e');
+  const mantissa = Number(expParts[0]);
+  const parsedExp = Number(expParts[1]);
+
+  let stepExp = Math.min(0, parsedExp);
+  const movingTowardZero = dir * Math.sign(value) < 0;
+  const isExactPowerOfTen = parsedExp <= 0 && Math.abs(mantissa - 1) < 1e-11;
+  if (movingTowardZero && isExactPowerOfTen && stepExp > -10) {
+    stepExp -= 1;
+  }
+
+  const step = Math.pow(10, stepExp);
+  const rawNext = value + dir * step;
+
+  const fixedOrig =
+    abs < 1e-6 || abs >= 1e15 ? value.toFixed(12).replace(/\.?0+$/, '') : String(value);
+  const dotIdx = fixedOrig.indexOf('.');
+  const origDecimals = dotIdx >= 0 ? fixedOrig.length - dotIdx - 1 : 0;
+  const stepDecimals = Math.max(0, -stepExp);
+  const roundDecimals = Math.min(12, Math.max(origDecimals, stepDecimals));
+
+  return Number(rawNext.toFixed(roundDecimals));
+}
+

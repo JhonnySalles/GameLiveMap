@@ -247,7 +247,15 @@ const EARLY_HOOK_SCRIPT = `
 
 const PAGE_BRIDGE_SCRIPT = `
 (function() {
-  if (window.__glmApi) return;
+  const BRIDGE_VERSION = 4;
+  if (window.__glmApi && window.__glmApi.__version === BRIDGE_VERSION) return;
+
+  let inheritedState = null;
+  if (window.__glmApi && typeof window.__glmApi.__dispose === 'function') {
+    try {
+      inheritedState = window.__glmApi.__dispose() || null;
+    } catch (_) {}
+  }
 
   let leafletMap = null;
   let leafletMarker = null;
@@ -262,34 +270,42 @@ const PAGE_BRIDGE_SCRIPT = `
   let mapboxCustomImg = null;
   let mapboxCustomLngLat = null;
 
-  let lastPos = null;
-  let currentIconDataUrl = '';
-  let currentAnchorBottom = false;
+  let lastPos = (inheritedState && inheritedState.lastPos) || null;
+  let currentIconDataUrl = (inheritedState && inheritedState.currentIconDataUrl) || '';
+  let currentAnchorBottom = !!(inheritedState && inheritedState.currentAnchorBottom);
   let isMarkerDragging = false;
   let lastLeafletAnchorKey = '';
   let lastMapboxAnchorKey = '';
 
   let leafletRadiusEl = null;
   let mapboxRadiusEl = null;
-  let proximityRadiusVisible = false;
-  let proximityRadiusDistance = 120;
-  let proximityDeltaMapX = 0;
-  let proximityDeltaMapY = 0;
+  let proximityRadiusVisible = !!(inheritedState && inheritedState.proximityRadiusVisible);
+  let proximityRadiusDistance =
+    (inheritedState && Number(inheritedState.proximityRadiusDistance)) || 120;
+  let proximityDeltaMapX = (inheritedState && Number(inheritedState.proximityDeltaMapX)) || 0;
+  let proximityDeltaMapY = (inheritedState && Number(inheritedState.proximityDeltaMapY)) || 0;
   let proximityFallbackZoomRef = null;
-  let proximityActiveColor = '';
+  let proximityActiveColor = (inheritedState && inheritedState.proximityActiveColor) || '';
+  let lastRenderedDiameterPx = 0;
 
-  let keepIconVisibleEnabled = false;
+  let keepIconVisibleEnabled = !!(inheritedState && inheritedState.keepIconVisibleEnabled);
+  let autoPanStartedAt = 0;
   let autoPanBusyUntil = 0;
+  let activeAutoPanTarget = null;
+  let postPanVerifyTimer = null;
+  let autoPanWatchTimer = null;
   let userMapInteractUntil = 0;
+  let userDragStartedAt = 0;
+  let isUserDraggingMap = false;
   let isProgrammaticAutoPan = false;
   let lastAutoPanAttempt = null;
+  let windowListenersBound = false;
 
   const colorNormCache = new Map();
   const spriteColorCache = new Map();
   let colorProbeCtx = null;
   let recheckTimer = null;
-  let cachedMapDataRef = null;
-  let cachedMapDataLocLen = -1;
+  let cachedMapDataKey = '';
   let cachedMapDataIndex = null;
 
   const IGNORED_GENERIC_LABELS = new Set([
@@ -320,79 +336,257 @@ const PAGE_BRIDGE_SCRIPT = `
     const cleaned = String(raw).replace(/<[^>]*>/g, ' ').replace(/_/g, ' ').replace(/\\s+/g, ' ').trim();
     if (!cleaned || cleaned.length < 2) return null;
     if (/^\\d+$/.test(cleaned)) return null;
+    if (/^m\\.[a-z0-9_]+\\.[0-9a-f]{6,}$/i.test(cleaned)) return null;
+    if (/^g\\.[a-z0-9_]+\\.[0-9a-f]{6,}$/i.test(cleaned)) return null;
     if (IGNORED_GENERIC_LABELS.has(cleaned.toLowerCase())) return null;
     return cleaned.slice(0, 80);
   }
 
+  function getStoreStateSafe() {
+    try {
+      if (window.store && typeof window.store.getState === 'function') {
+        return window.store.getState() || null;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function collectLocationsInto(rawSrc, locById, locList) {
+    if (!rawSrc) return;
+    const items = Array.isArray(rawSrc)
+      ? rawSrc
+      : typeof rawSrc === 'object'
+        ? Object.values(rawSrc)
+        : [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item || typeof item !== 'object') continue;
+      let idKey = null;
+      if (item.id !== undefined && item.id !== null) {
+        idKey = String(item.id);
+        if (locById.has(idKey)) continue;
+        locById.set(idKey, item);
+      }
+      let lat = Number(item.latitude ?? item.lat);
+      let lng = Number(item.longitude ?? item.lng);
+      if ((!Number.isFinite(lat) || !Number.isFinite(lng)) && item.geometry && Array.isArray(item.geometry.coordinates)) {
+        lng = Number(item.geometry.coordinates[0]);
+        lat = Number(item.geometry.coordinates[1]);
+      }
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        locList.push({ lat: lat, lng: lng, loc: item, id: idKey });
+      }
+    }
+  }
+
   function getMapDataIndex() {
     try {
-      const md = window.mapData;
-      if (!md || typeof md !== 'object') return null;
-      const rawLocs = md.locations;
-      const locLen = Array.isArray(rawLocs)
-        ? rawLocs.length
-        : rawLocs && typeof rawLocs === 'object'
-          ? Object.keys(rawLocs).length
+      const md = window.mapData && typeof window.mapData === 'object' ? window.mapData : null;
+      const st = getStoreStateSafe();
+      const stMap = st && st.map && typeof st.map === 'object' ? st.map : null;
+      const manifest =
+        window.iconManifest && typeof window.iconManifest === 'object' ? window.iconManifest : null;
+      if (!md && !stMap && !manifest) return null;
+
+      const mdLocs = md && md.locations;
+      const stLocs = stMap && (stMap.locations || stMap.locationsById);
+      const mdLen = Array.isArray(mdLocs)
+        ? mdLocs.length
+        : mdLocs && typeof mdLocs === 'object'
+          ? Object.keys(mdLocs).length
           : 0;
-      if (cachedMapDataIndex && cachedMapDataRef === md && cachedMapDataLocLen === locLen) {
+      const stLen = Array.isArray(stLocs)
+        ? stLocs.length
+        : stLocs && typeof stLocs === 'object'
+          ? Object.keys(stLocs).length
+          : 0;
+      const cacheKey = String(mdLen) + ':' + String(stLen) + ':' + (manifest ? '1' : '0');
+      if (cachedMapDataIndex && cachedMapDataKey === cacheKey) {
         return cachedMapDataIndex;
       }
+
       const locById = new Map();
       const locList = [];
-      if (Array.isArray(rawLocs)) {
-        for (let i = 0; i < rawLocs.length; i++) {
-          const item = rawLocs[i];
-          if (!item || typeof item !== 'object') continue;
-          if (item.id !== undefined && item.id !== null) {
-            locById.set(String(item.id), item);
-          }
-          const lat = Number(item.latitude ?? item.lat);
-          const lng = Number(item.longitude ?? item.lng);
-          if (Number.isFinite(lat) && Number.isFinite(lng)) {
-            locList.push({ lat: lat, lng: lng, loc: item });
-          }
-        }
-      } else if (rawLocs && typeof rawLocs === 'object') {
-        const vals = Object.values(rawLocs);
-        for (let i = 0; i < vals.length; i++) {
-          const item = vals[i];
-          if (!item || typeof item !== 'object') continue;
-          if (item.id !== undefined && item.id !== null) {
-            locById.set(String(item.id), item);
-          }
-          const lat = Number(item.latitude ?? item.lat);
-          const lng = Number(item.longitude ?? item.lng);
-          if (Number.isFinite(lat) && Number.isFinite(lng)) {
-            locList.push({ lat: lat, lng: lng, loc: item });
+      collectLocationsInto(stLocs, locById, locList);
+      if (stMap && stMap.locationsById && stMap.locationsById !== stLocs) {
+        collectLocationsInto(stMap.locationsById, locById, locList);
+      }
+      collectLocationsInto(mdLocs, locById, locList);
+
+      const groupById = new Map();
+      const groupSources = [
+        stMap && stMap.groupsById,
+        stMap && stMap.groups,
+        md && md.groups
+      ];
+      for (let s = 0; s < groupSources.length; s++) {
+        const gSrc = groupSources[s];
+        if (!gSrc) continue;
+        const gList = Array.isArray(gSrc) ? gSrc : typeof gSrc === 'object' ? Object.values(gSrc) : [];
+        for (let i = 0; i < gList.length; i++) {
+          const g = gList[i];
+          if (g && typeof g === 'object' && g.id !== undefined && g.id !== null) {
+            const gKey = String(g.id);
+            if (!groupById.has(gKey)) groupById.set(gKey, g);
           }
         }
       }
 
       const catById = new Map();
-      const rawCats = md.categories;
-      if (Array.isArray(rawCats)) {
-        for (let i = 0; i < rawCats.length; i++) {
-          const c = rawCats[i];
-          if (c && c.id !== undefined && c.id !== null) catById.set(String(c.id), c);
+      const catSources = [
+        stMap && stMap.categoriesById,
+        stMap && stMap.categories,
+        md && md.categories
+      ];
+      for (let s = 0; s < catSources.length; s++) {
+        const cSrc = catSources[s];
+        if (!cSrc) continue;
+        if (Array.isArray(cSrc)) {
+          for (let i = 0; i < cSrc.length; i++) {
+            const c = cSrc[i];
+            if (c && typeof c === 'object' && c.id !== undefined && c.id !== null) {
+              const cKey = String(c.id);
+              if (!catById.has(cKey)) catById.set(cKey, c);
+            }
+          }
+        } else if (typeof cSrc === 'object') {
+          const entries = Object.entries(cSrc);
+          for (let i = 0; i < entries.length; i++) {
+            const k = entries[i][0];
+            const c = entries[i][1];
+            if (c && typeof c === 'object') {
+              const cKey = String(c.id ?? k);
+              if (!catById.has(cKey)) catById.set(cKey, c);
+            }
+          }
         }
-      } else if (rawCats && typeof rawCats === 'object') {
-        const entries = Object.entries(rawCats);
-        for (let i = 0; i < entries.length; i++) {
-          const k = entries[i][0];
-          const c = entries[i][1];
-          if (c && typeof c === 'object') {
-            catById.set(String(c.id ?? k), c);
+      }
+      // Também extrai categorias aninhadas dentro de md.groups
+      if (md && Array.isArray(md.groups)) {
+        for (let i = 0; i < md.groups.length; i++) {
+          const g = md.groups[i];
+          if (g && Array.isArray(g.categories)) {
+            for (let j = 0; j < g.categories.length; j++) {
+              const c = g.categories[j];
+              if (c && c.id !== undefined && c.id !== null) {
+                const cKey = String(c.id);
+                if (!catById.has(cKey)) catById.set(cKey, c);
+              }
+            }
           }
         }
       }
 
-      cachedMapDataRef = md;
-      cachedMapDataLocLen = locLen;
-      cachedMapDataIndex = { md: md, locById: locById, locList: locList, catById: catById };
+      const spriteToCatId = new Map();
+      const spriteSpecs = new Map();
+      if (manifest) {
+        if (manifest.markers && typeof manifest.markers === 'object') {
+          const mEntries = Object.entries(manifest.markers);
+          for (let i = 0; i < mEntries.length; i++) {
+            const mKey = mEntries[i][0];
+            const mVal = mEntries[i][1];
+            if (mVal && typeof mVal === 'object') {
+              const ratio = Number(mVal.ratio) > 0 ? Number(mVal.ratio) : 1;
+              const cssW = (Number(mVal.w) || 32) / ratio;
+              const cssH = (Number(mVal.h) || 44) / ratio;
+              spriteSpecs.set(mKey, {
+                width: cssW,
+                height: cssH,
+                anchor: mVal.anchor || 'bottom'
+              });
+            }
+          }
+        }
+        if (manifest.categories && typeof manifest.categories === 'object') {
+          const mcEntries = Object.entries(manifest.categories);
+          for (let i = 0; i < mcEntries.length; i++) {
+            const cId = String(mcEntries[i][0]);
+            const mcVal = mcEntries[i][1];
+            if (mcVal && typeof mcVal === 'object') {
+              if (mcVal.marker) spriteToCatId.set(String(mcVal.marker), cId);
+              if (mcVal.glyph) spriteToCatId.set(String(mcVal.glyph), cId);
+              if (mcVal.icon) spriteToCatId.set(String(mcVal.icon), cId);
+            }
+          }
+        }
+      }
+
+      cachedMapDataKey = cacheKey;
+      cachedMapDataIndex = {
+        md: md,
+        locById: locById,
+        locList: locList,
+        catById: catById,
+        groupById: groupById,
+        spriteToCatId: spriteToCatId,
+        spriteSpecs: spriteSpecs
+      };
       return cachedMapDataIndex;
     } catch (_) {
       return null;
     }
+  }
+
+  function isCategoryCurrentlyVisible(catId, idx) {
+    if (catId === undefined || catId === null) return true;
+    const key = String(catId);
+    try {
+      const btn = document.getElementById('category-item-' + key);
+      if (btn && btn.classList) {
+        if (btn.classList.contains('category-visible') || btn.classList.contains('active')) return true;
+        if (btn.classList.contains('category-item')) return false;
+      }
+      const st = getStoreStateSafe();
+      const stMap = st && st.map;
+      if (stMap) {
+        const visMap = stMap.visibleCategories || stMap.categoryVisibility;
+        if (visMap) {
+          if (Array.isArray(visMap)) return visMap.some((x) => String(x) === key);
+          if (typeof visMap === 'object' && key in visMap) return !!visMap[key];
+        }
+        if (stMap.categoriesById && stMap.categoriesById[key] && 'visible' in stMap.categoriesById[key]) {
+          return !!stMap.categoriesById[key].visible;
+        }
+      }
+      if (idx && idx.catById && idx.catById.has(key)) {
+        const cat = idx.catById.get(key);
+        if (cat && 'visible' in cat && cat.visible === false) return false;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function resolveCategoryColor(cat, idx) {
+    if (!cat || typeof cat !== 'object') return null;
+    const direct = cat.color || cat.hex_color || cat.icon_color || cat.circle_color || null;
+    if (direct) return direct;
+    if (idx && idx.groupById && cat.group_id !== undefined && cat.group_id !== null) {
+      const grp = idx.groupById.get(String(cat.group_id));
+      if (grp && (grp.color || grp.hex_color || grp.icon_color)) {
+        return grp.color || grp.hex_color || grp.icon_color;
+      }
+    }
+    return null;
+  }
+
+  function resolvePinHeadOffsetPx(idx, catId, spriteId, engine) {
+    if (idx && idx.spriteSpecs) {
+      if (spriteId && idx.spriteSpecs.has(String(spriteId))) {
+        const spec = idx.spriteSpecs.get(String(spriteId));
+        return spec.anchor === 'bottom' ? Math.round(spec.height * 0.58) : 0;
+      }
+      if (catId !== undefined && catId !== null && window.iconManifest && window.iconManifest.categories) {
+        const mc = window.iconManifest.categories[String(catId)];
+        if (mc && mc.marker && idx.spriteSpecs.has(String(mc.marker))) {
+          const spec = idx.spriteSpecs.get(String(mc.marker));
+          return spec.anchor === 'bottom' ? Math.round(spec.height * 0.58) : 0;
+        }
+      }
+      if (idx.spriteSpecs.size > 0) {
+        return 25;
+      }
+    }
+    return engine === 'leaflet' ? 22 : 0;
   }
 
   function scheduleProximityRecheck() {
@@ -403,13 +597,29 @@ const PAGE_BRIDGE_SCRIPT = `
       if (proximityRadiusVisible && lastPos && !isMarkerDragging) {
         window.postMessage({ source: 'glm-page', type: 'proximity-recheck' }, '*');
       }
-    }, 220);
+    }, 180);
+  }
+
+  function onWindowResize() {
+    syncEmbeddedRadiusElements();
+    scheduleProximityRecheck();
+    if (keepIconVisibleEnabled && lastPos && !isMarkerDragging && !isUserDraggingMap) {
+      const det = detectMapEngine();
+      if (det) ensureMarkerVisibleIfNeeded(det, lastPos, false);
+    }
+  }
+
+  function onDocumentClickRecheck() {
+    if (proximityRadiusVisible && lastPos) {
+      scheduleProximityRecheck();
+    }
   }
 
   function ensureMapRecheckBound(map) {
     if (!map || map.__glmRecheckBound || typeof map.on !== 'function') return;
     map.__glmRecheckBound = true;
     try { map.on('zoom', syncEmbeddedRadiusElements); } catch (_) {}
+    try { map.on('move', syncEmbeddedRadiusElements); } catch (_) {}
     try { map.on('viewreset', syncEmbeddedRadiusElements); } catch (_) {}
     try {
       map.on('zoomend', function() {
@@ -425,31 +635,125 @@ const PAGE_BRIDGE_SCRIPT = `
     } catch (_) {}
   }
 
+  function releaseUserMapDrag() {
+    if (isUserDraggingMap) {
+      isUserDraggingMap = false;
+      userDragStartedAt = 0;
+      userMapInteractUntil = Date.now() + 850;
+      lastAutoPanAttempt = null;
+      activeAutoPanTarget = null;
+    }
+  }
+
+  function ensureGlobalBridgeListeners() {
+    if (!windowListenersBound) {
+      windowListenersBound = true;
+      window.addEventListener('pointerup', releaseUserMapDrag, true);
+      window.addEventListener('mouseup', releaseUserMapDrag, true);
+      window.addEventListener('pointercancel', releaseUserMapDrag, true);
+      window.addEventListener('blur', releaseUserMapDrag);
+      window.addEventListener('resize', onWindowResize);
+      document.addEventListener('click', onDocumentClickRecheck, true);
+    }
+    if (!autoPanWatchTimer) {
+      autoPanWatchTimer = setInterval(function() {
+        if (!keepIconVisibleEnabled || !lastPos || isMarkerDragging || isUserDraggingMap) return;
+        const det = detectMapEngine();
+        if (det && det.map) {
+          ensureMarkerVisibleIfNeeded(det, lastPos, false);
+        }
+      }, 220);
+    }
+  }
+
   function ensureAutoPanInteractBound(map) {
-    if (!map || map.__glmAutoPanBound || typeof map.on !== 'function') return;
-    map.__glmAutoPanBound = true;
+    ensureGlobalBridgeListeners();
+    if (!map || map.__glmAutoPanBoundV4 || typeof map.on !== 'function') return;
+    map.__glmAutoPanBoundV4 = true;
     try {
       map.on('dragstart', function() {
-        userMapInteractUntil = Date.now() + 60000;
-        lastAutoPanAttempt = null;
+        if (!isProgrammaticAutoPan && !isMarkerDragging) {
+          isUserDraggingMap = true;
+          userDragStartedAt = Date.now();
+          userMapInteractUntil = Date.now() + 4000;
+          lastAutoPanAttempt = null;
+          activeAutoPanTarget = null;
+        }
       });
       map.on('dragend', function() {
-        userMapInteractUntil = Date.now() + 1200;
+        isUserDraggingMap = false;
+        userDragStartedAt = 0;
+        userMapInteractUntil = Date.now() + 850;
         lastAutoPanAttempt = null;
+        activeAutoPanTarget = null;
       });
       map.on('zoomstart', function() {
         if (!isProgrammaticAutoPan) {
-          userMapInteractUntil = Date.now() + 800;
+          userMapInteractUntil = Date.now() + 650;
           lastAutoPanAttempt = null;
+          activeAutoPanTarget = null;
         }
       });
       map.on('zoomend', function() {
         if (!isProgrammaticAutoPan) {
-          userMapInteractUntil = Date.now() + 800;
+          userMapInteractUntil = Date.now() + 650;
           lastAutoPanAttempt = null;
+          activeAutoPanTarget = null;
         }
       });
     } catch (_) {}
+  }
+
+  function computeUnobstructedMapBox(rect) {
+    const winW = window.innerWidth || rect.width;
+    const winH = window.innerHeight || rect.height;
+    let visLeft = Math.max(0, -rect.left);
+    let visTop = Math.max(0, -rect.top);
+    let visRight = Math.min(rect.width, winW - rect.left);
+    let visBottom = Math.min(rect.height, winH - rect.top);
+
+    try {
+      const overlays = document.querySelectorAll(
+        '#header, nav.fixed-top, #left-sidebar, #right-sidebar, #checklist-sidebar, #blobby-overlay, .pgStickyFooter'
+      );
+      for (let i = 0; i < overlays.length; i++) {
+        const ov = overlays[i];
+        if (!ov || (ov.classList && ov.classList.contains('closed'))) continue;
+        const cs = getComputedStyle(ov);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.05) {
+          continue;
+        }
+        const or = ov.getBoundingClientRect();
+        if (or.width < 24 || or.height < 24) continue;
+        const oL = or.left - rect.left;
+        const oT = or.top - rect.top;
+        const oR = or.right - rect.left;
+        const oB = or.bottom - rect.top;
+
+        // Barra fixa superior
+        if (oT <= visTop + 12 && oB > visTop && or.height < rect.height * 0.28 && or.width > rect.width * 0.45) {
+          if (visBottom - oB > 160) visTop = Math.max(visTop, oB);
+        }
+        // Rodapé fixo / banner inferior do site
+        if (oB >= visBottom - 12 && oT < visBottom && or.height < rect.height * 0.28 && or.width > rect.width * 0.35) {
+          if (oT - visTop > 160) visBottom = Math.min(visBottom, oT);
+        }
+        // Sidebar esquerda aberta sobre o mapa
+        if (oL <= visLeft + 12 && oR > visLeft && or.width < rect.width * 0.65 && or.height > rect.height * 0.45) {
+          if (visRight - oR > 160) visLeft = Math.max(visLeft, oR);
+        }
+        // Sidebar direita aberta sobre o mapa
+        if (oR >= visRight - 12 && oL < visRight && or.width < rect.width * 0.65 && or.height > rect.height * 0.45) {
+          if (oL - visLeft > 160) visRight = Math.min(visRight, oL);
+        }
+      }
+    } catch (_) {}
+
+    return { visLeft: visLeft, visTop: visTop, visRight: visRight, visBottom: visBottom };
+  }
+
+  function easeOutQuad(t) {
+    return 1 - (1 - t) * (1 - t);
   }
 
   function ensureMarkerVisibleIfNeeded(detected, pos, forceImmediate) {
@@ -458,18 +762,29 @@ const PAGE_BRIDGE_SCRIPT = `
     ensureAutoPanInteractBound(map);
 
     const now = Date.now();
+    if (isUserDraggingMap) {
+      if (now - userDragStartedAt > 4000) {
+        isUserDraggingMap = false;
+        userDragStartedAt = 0;
+      } else if (!forceImmediate) {
+        return;
+      }
+    }
     if (!forceImmediate && now < userMapInteractUntil) return;
 
     let container = null;
     let pt = null;
     try {
       if (detected.engine === 'leaflet') {
-        container = map.getContainer ? map.getContainer() : document.querySelector('.leaflet-container');
+        container =
+          (typeof map.getContainer === 'function' && map.getContainer()) ||
+          document.querySelector('.leaflet-container');
         pt = map.latLngToContainerPoint([pos.mapY, pos.mapX]);
       } else {
-        container = map.getCanvasContainer
-          ? map.getCanvasContainer()
-          : (map.getContainer ? map.getContainer() : document.querySelector('.mapboxgl-canvas-container, .maplibregl-canvas-container'));
+        container =
+          (typeof map.getContainer === 'function' && map.getContainer()) ||
+          (typeof map.getCanvasContainer === 'function' && map.getCanvasContainer()) ||
+          document.querySelector('.maplibregl-map, .mapboxgl-map, .maplibregl-canvas-container, .mapboxgl-canvas-container');
         pt = map.project([pos.mapX, pos.mapY]);
       }
     } catch (_) {
@@ -478,48 +793,91 @@ const PAGE_BRIDGE_SCRIPT = `
     if (!container || !pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
 
     const rect = container.getBoundingClientRect();
-    const w = rect.width;
-    const h = rect.height;
-    if (!(w > 120 && h > 120)) return;
+    if (!(rect.width > 120 && rect.height > 120)) return;
 
-    const minDim = Math.min(w, h);
-    const triggerMargin = Math.max(56, Math.min(90, Math.round(minDim * 0.14)));
-    const targetMargin = Math.min(
-      Math.floor(minDim * 0.42),
-      Math.max(triggerMargin + 40, Math.min(180, Math.round(minDim * 0.28)))
-    );
+    const cssScaleX = container.clientWidth > 0 ? rect.width / container.clientWidth : 1;
+    const cssScaleY = container.clientHeight > 0 ? rect.height / container.clientHeight : 1;
+    const rawBox = computeUnobstructedMapBox(rect);
+    const visLeft = rawBox.visLeft / cssScaleX;
+    const visRight = rawBox.visRight / cssScaleX;
+    const visTop = rawBox.visTop / cssScaleY;
+    const visBottom = rawBox.visBottom / cssScaleY;
+    const visW = visRight - visLeft;
+    const visH = visBottom - visTop;
+    if (!(visW > 110 && visH > 110)) return;
 
-    // Ícone dentro da região central: não realiza nenhum scroll
-    if (
-      pt.x >= triggerMargin &&
-      pt.x <= w - triggerMargin &&
-      pt.y >= triggerMargin &&
-      pt.y <= h - triggerMargin
-    ) {
+    const triggerX = Math.max(44, Math.min(110, Math.round(visW * 0.16)));
+    const triggerTop = Math.max(52, Math.min(120, Math.round(visH * 0.14)));
+    const triggerBottom = Math.max(76, Math.min(130, Math.round(visH * 0.16)));
+
+    const safeLeft = visLeft + triggerX;
+    const safeRight = visRight - triggerX;
+    const safeTop = visTop + triggerTop;
+    const safeBottom = visBottom - triggerBottom;
+
+    // Ícone dentro da zona central segura: nenhum scroll necessário
+    if (pt.x >= safeLeft && pt.x <= safeRight && pt.y >= safeTop && pt.y <= safeBottom) {
       lastAutoPanAttempt = null;
+      activeAutoPanTarget = null;
       return;
     }
 
-    const farOffScreen = pt.x < -48 || pt.x > w + 48 || pt.y < -48 || pt.y > h + 48;
-    if (!forceImmediate && now < autoPanBusyUntil && !farOffScreen) {
-      return;
-    }
+    const targetMarginX = Math.min(
+      Math.floor(visW * 0.45),
+      Math.max(triggerX + 34, Math.min(210, Math.round(visW * 0.3)))
+    );
+    const targetMarginTop = Math.min(
+      Math.floor(visH * 0.45),
+      Math.max(triggerTop + 38, Math.min(210, Math.round(visH * 0.28)))
+    );
+    const targetMarginBottom = Math.min(
+      Math.floor(visH * 0.45),
+      Math.max(triggerBottom + 38, Math.min(210, Math.round(visH * 0.28)))
+    );
 
     let dx = 0;
     let dy = 0;
-    if (pt.x < triggerMargin) {
-      dx = pt.x - targetMargin;
-    } else if (pt.x > w - triggerMargin) {
-      dx = pt.x - (w - targetMargin);
+    if (pt.x < safeLeft) {
+      dx = pt.x - (visLeft + targetMarginX);
+    } else if (pt.x > safeRight) {
+      dx = pt.x - (visRight - targetMarginX);
     }
 
-    if (pt.y < triggerMargin) {
-      dy = pt.y - targetMargin;
-    } else if (pt.y > h - triggerMargin) {
-      dy = pt.y - (h - targetMargin);
+    if (pt.y < safeTop) {
+      dy = pt.y - (visTop + targetMarginTop);
+    } else if (pt.y > safeBottom) {
+      dy = pt.y - (visBottom - targetMarginBottom);
     }
 
-    // Evita loop de pan quando o mapa já está travado no limite físico (maxBounds)
+    // Se já há uma animação em andamento levando para um destino próximo, deixa concluir suavemente
+    if (!forceImmediate && now < autoPanBusyUntil && activeAutoPanTarget) {
+      try {
+        let prevTargetPt = null;
+        if (detected.engine === 'leaflet' && typeof map.latLngToContainerPoint === 'function') {
+          prevTargetPt = map.latLngToContainerPoint([activeAutoPanTarget.lat, activeAutoPanTarget.lng]);
+        } else if (typeof map.project === 'function') {
+          prevTargetPt = map.project([activeAutoPanTarget.lng, activeAutoPanTarget.lat]);
+        }
+        const currCenterPt =
+          detected.engine === 'leaflet' && typeof map.latLngToContainerPoint === 'function'
+            ? map.latLngToContainerPoint(map.getCenter())
+            : typeof map.project === 'function'
+              ? map.project(map.getCenter())
+              : null;
+        if (prevTargetPt && currCenterPt) {
+          const desiredX = currCenterPt.x + dx;
+          const desiredY = currCenterPt.y + dy;
+          if (Math.hypot(desiredX - prevTargetPt.x, desiredY - prevTargetPt.y) < 95) {
+            return;
+          }
+        } else {
+          return;
+        }
+      } catch (_) {
+        return;
+      }
+    }
+
     let currCenter = null;
     try {
       const c = map.getCenter();
@@ -528,63 +886,141 @@ const PAGE_BRIDGE_SCRIPT = `
       }
     } catch (_) {}
 
-    if (!forceImmediate && currCenter && lastAutoPanAttempt) {
-      const centerUnchangedLng = Math.abs(currCenter.lng - lastAutoPanAttempt.lng) < 1e-6;
-      const centerUnchangedLat = Math.abs(currCenter.lat - lastAutoPanAttempt.lat) < 1e-6;
-      if (dx !== 0 && lastAutoPanAttempt.signX === Math.sign(dx) && centerUnchangedLng) {
-        dx = 0;
-      }
-      if (dy !== 0 && lastAutoPanAttempt.signY === Math.sign(dy) && centerUnchangedLat) {
-        dy = 0;
+    // Proteção temporária contra loop em maxBounds (somente após a animação + fallback terem concluído)
+    if (!forceImmediate && currCenter && lastAutoPanAttempt && now >= lastAutoPanAttempt.doneAt) {
+      if (now < lastAutoPanAttempt.retryAt) {
+        const centerUnchangedLng = Math.abs(currCenter.lng - lastAutoPanAttempt.lng) < 1e-6;
+        const centerUnchangedLat = Math.abs(currCenter.lat - lastAutoPanAttempt.lat) < 1e-6;
+        if (dx !== 0 && lastAutoPanAttempt.signX === Math.sign(dx) && centerUnchangedLng) {
+          dx = 0;
+        }
+        if (dy !== 0 && lastAutoPanAttempt.signY === Math.sign(dy) && centerUnchangedLat) {
+          dy = 0;
+        }
+      } else {
+        lastAutoPanAttempt = null;
       }
     }
 
-    if (Math.hypot(dx, dy) < 8) return;
+    if (Math.hypot(dx, dy) < 5) return;
+
+    const veryFar = Math.abs(dx) > visW * 1.1 || Math.abs(dy) > visH * 1.1;
+    const animDurationMs = veryFar ? 360 : 280;
+
+    let targetCenter = { lng: pos.mapX, lat: pos.mapY };
+    try {
+      if (!veryFar) {
+        if (
+          detected.engine === 'leaflet' &&
+          typeof map.latLngToContainerPoint === 'function' &&
+          typeof map.containerPointToLatLng === 'function'
+        ) {
+          const cPt = map.latLngToContainerPoint(map.getCenter());
+          const nextLL = map.containerPointToLatLng([cPt.x + dx, cPt.y + dy]);
+          if (nextLL && Number.isFinite(Number(nextLL.lng)) && Number.isFinite(Number(nextLL.lat))) {
+            targetCenter = { lng: Number(nextLL.lng), lat: Number(nextLL.lat) };
+          }
+        } else if (typeof map.project === 'function' && typeof map.unproject === 'function') {
+          const cPt = map.project(map.getCenter());
+          const nextLL = map.unproject([cPt.x + dx, cPt.y + dy]);
+          if (nextLL && Number.isFinite(Number(nextLL.lng)) && Number.isFinite(Number(nextLL.lat))) {
+            targetCenter = { lng: Number(nextLL.lng), lat: Number(nextLL.lat) };
+          }
+        }
+      }
+    } catch (_) {}
 
     if (currCenter) {
       lastAutoPanAttempt = {
         lng: currCenter.lng,
         lat: currCenter.lat,
         signX: Math.sign(dx),
-        signY: Math.sign(dy)
+        signY: Math.sign(dy),
+        doneAt: now + animDurationMs + 90,
+        retryAt: now + animDurationMs + 1100
       };
     }
-    autoPanBusyUntil = now + 520;
+    activeAutoPanTarget = {
+      lng: targetCenter.lng,
+      lat: targetCenter.lat,
+      expiresAt: now + animDurationMs + 40
+    };
+    autoPanStartedAt = now;
+    autoPanBusyUntil = now + animDurationMs + 35;
     isProgrammaticAutoPan = true;
-    setTimeout(function() { isProgrammaticAutoPan = false; }, 500);
+    setTimeout(function() { isProgrammaticAutoPan = false; }, animDurationMs + 90);
+
+    if (postPanVerifyTimer) clearTimeout(postPanVerifyTimer);
+    if (currCenter) {
+      const startSnap = { lng: currCenter.lng, lat: currCenter.lat };
+      const fallbackTarget = { lng: targetCenter.lng, lat: targetCenter.lat };
+      postPanVerifyTimer = setTimeout(function() {
+        postPanVerifyTimer = null;
+        if (!keepIconVisibleEnabled || isUserDraggingMap || isMarkerDragging) return;
+        try {
+          const after = map.getCenter();
+          if (!after) return;
+          const unmoved =
+            Math.abs(Number(after.lng) - startSnap.lng) < 1e-7 &&
+            Math.abs(Number(after.lat) - startSnap.lat) < 1e-7;
+          if (unmoved) {
+            isProgrammaticAutoPan = true;
+            if (detected.engine === 'leaflet') {
+              if (typeof map.setView === 'function') {
+                map.setView([fallbackTarget.lat, fallbackTarget.lng], map.getZoom(), { animate: false });
+              }
+            } else if (typeof map.jumpTo === 'function') {
+              map.jumpTo({ center: [fallbackTarget.lng, fallbackTarget.lat] });
+            } else if (typeof map.setCenter === 'function') {
+              map.setCenter([fallbackTarget.lng, fallbackTarget.lat]);
+            }
+            setTimeout(function() { isProgrammaticAutoPan = false; }, 60);
+          }
+        } catch (_) {}
+      }, animDurationMs + 45);
+    }
 
     try {
       if (detected.engine === 'leaflet') {
-        if (typeof map.panBy === 'function') {
+        if (typeof map.panTo === 'function') {
+          map.panTo([targetCenter.lat, targetCenter.lng], {
+            animate: true,
+            duration: animDurationMs / 1000,
+            easeLinearity: 0.2
+          });
+        } else if (typeof map.panBy === 'function') {
           map.panBy([Math.round(dx), Math.round(dy)], {
             animate: true,
-            duration: 0.45,
-            easeLinearity: 0.25
+            duration: animDurationMs / 1000,
+            easeLinearity: 0.2
           });
-        } else if (typeof map.panTo === 'function') {
-          map.panTo([pos.mapY, pos.mapX], { animate: true, duration: 0.45 });
+        } else if (typeof map.setView === 'function') {
+          map.setView([targetCenter.lat, targetCenter.lng], map.getZoom());
         }
       } else {
-        if (typeof map.panBy === 'function') {
-          map.panBy([Math.round(dx), Math.round(dy)], { duration: 450 });
-        } else if (
-          typeof map.easeTo === 'function' &&
-          typeof map.project === 'function' &&
-          typeof map.unproject === 'function'
-        ) {
-          const cPt = map.project(map.getCenter());
-          const nextCenter = map.unproject([cPt.x + dx, cPt.y + dy]);
-          map.easeTo({ center: nextCenter, duration: 450 });
+        if (typeof map.easeTo === 'function') {
+          map.easeTo({
+            center: [targetCenter.lng, targetCenter.lat],
+            duration: animDurationMs,
+            easing: easeOutQuad,
+            essential: true
+          });
+        } else if (typeof map.panBy === 'function') {
+          map.panBy([Math.round(dx), Math.round(dy)], {
+            duration: animDurationMs,
+            easing: easeOutQuad,
+            essential: true
+          });
+        } else if (typeof map.jumpTo === 'function') {
+          map.jumpTo({ center: [targetCenter.lng, targetCenter.lat] });
         }
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[GameLiveMap] Auto-pan error:', err);
+    }
   }
 
-  document.addEventListener('click', function() {
-    if (proximityRadiusVisible && lastPos) {
-      scheduleProximityRecheck();
-    }
-  }, true);
+  ensureGlobalBridgeListeners();
 
   const NAMED_COLOR_OVERRIDES = {
     burgundy: '#800020',
@@ -603,7 +1039,10 @@ const PAGE_BRIDGE_SCRIPT = `
       return null;
     }
     if (colorNormCache.has(key)) return colorNormCache.get(key);
-    const candidate = NAMED_COLOR_OVERRIDES[key] || key.replace(/_/g, '');
+    let candidate = NAMED_COLOR_OVERRIDES[key] || key.replace(/_/g, '');
+    if (/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(candidate)) {
+      candidate = '#' + candidate;
+    }
     try {
       if (!colorProbeCtx) {
         const cv = document.createElement('canvas');
@@ -641,7 +1080,12 @@ const PAGE_BRIDGE_SCRIPT = `
       if (!(dx > 0 && dy > 0)) {
         try {
           const b = extractMapBounds(det);
-          if (b && Math.abs(b.east - b.west) > 1e-6 && Math.abs(b.north - b.south) > 1e-6) {
+          if (
+            b &&
+            !(b.crsType === 'EPSG:3857' && Math.abs(b.east - b.west) >= 350) &&
+            Math.abs(b.east - b.west) > 1e-6 &&
+            Math.abs(b.north - b.south) > 1e-6
+          ) {
             dx = (safeDist * Math.abs(b.east - b.west)) / 4000;
             dy = (safeDist * Math.abs(b.north - b.south)) / 4000;
           }
@@ -698,10 +1142,12 @@ const PAGE_BRIDGE_SCRIPT = `
     el.style.top = currentAnchorBottom ? '100%' : '50%';
     if (!proximityRadiusVisible || !lastPos) {
       el.style.display = 'none';
+      lastRenderedDiameterPx = 0;
       return;
     }
     const radius = getEffectiveRadiusPx(detectMapEngine(), lastPos);
     const diameter = Math.max(4, Math.round(radius * 2));
+    lastRenderedDiameterPx = diameter;
     const activeCol = proximityActiveColor ? normalizeColor(proximityActiveColor) : null;
     el.style.display = 'block';
     el.style.width = diameter + 'px';
@@ -716,6 +1162,92 @@ const PAGE_BRIDGE_SCRIPT = `
       el.style.border = '1.5px solid rgba(56, 189, 248, 0.52)';
       el.style.boxShadow = '0 0 12px rgba(56, 189, 248, 0.16), inset 0 0 12px rgba(56, 189, 248, 0.08)';
     }
+  }
+
+  function getRenderedCircleGeometry(detected, pos) {
+    if (!detected || !detected.map || !pos) return null;
+    const map = detected.map;
+    let container = null;
+    let projPt = null;
+    try {
+      if (detected.engine === 'leaflet') {
+        container =
+          (typeof map.getContainer === 'function' && map.getContainer()) ||
+          document.querySelector('.leaflet-container');
+        projPt = map.latLngToContainerPoint([pos.mapY, pos.mapX]);
+      } else {
+        container =
+          (typeof map.getContainer === 'function' && map.getContainer()) ||
+          (typeof map.getCanvasContainer === 'function' && map.getCanvasContainer()) ||
+          document.querySelector('.mapboxgl-map, .maplibregl-map, .mapboxgl-canvas-container, .maplibregl-canvas-container');
+        projPt = map.project([pos.mapX, pos.mapY]);
+      }
+    } catch (_) {
+      return null;
+    }
+    if (!container || !projPt || !Number.isFinite(projPt.x) || !Number.isFinite(projPt.y)) return null;
+
+    syncEmbeddedRadiusElements();
+
+    const containerRect = container.getBoundingClientRect();
+    const cssScaleX = container.clientWidth > 0 ? containerRect.width / container.clientWidth : 1;
+    const cssScaleY = container.clientHeight > 0 ? containerRect.height / container.clientHeight : 1;
+    const avgScale = (cssScaleX + cssScaleY) / 2;
+
+    const activeEl = detected.engine === 'leaflet' ? leafletRadiusEl : mapboxRadiusEl;
+    const matchesLastPos =
+      lastPos &&
+      Math.abs(lastPos.mapX - pos.mapX) < 1e-6 &&
+      Math.abs(lastPos.mapY - pos.mapY) < 1e-6;
+
+    if (
+      matchesLastPos &&
+      proximityRadiusVisible &&
+      activeEl &&
+      activeEl.isConnected &&
+      activeEl.style.display !== 'none'
+    ) {
+      const rRect = activeEl.getBoundingClientRect();
+      if (rRect.width >= 4 && rRect.height >= 4) {
+        return {
+          container: container,
+          containerRect: containerRect,
+          cssScaleX: cssScaleX,
+          cssScaleY: cssScaleY,
+          cx: (rRect.left + rRect.width / 2) - containerRect.left,
+          cy: (rRect.top + rRect.height / 2) - containerRect.top,
+          radiusPx: (rRect.width + rRect.height) / 4,
+          projCx: projPt.x,
+          projCy: projPt.y,
+          projRadiusPx: ((rRect.width + rRect.height) / 4) / Math.max(1e-3, avgScale)
+        };
+      }
+    }
+
+    const rawRadius = getEffectiveRadiusPx(detected, pos);
+    const exactDiameter = Math.max(4, Math.round(rawRadius * 2));
+    const exactCssRadius = exactDiameter / 2;
+    return {
+      container: container,
+      containerRect: containerRect,
+      cssScaleX: cssScaleX,
+      cssScaleY: cssScaleY,
+      cx: projPt.x * cssScaleX,
+      cy: projPt.y * cssScaleY,
+      radiusPx: exactCssRadius * avgScale,
+      projCx: projPt.x,
+      projCy: projPt.y,
+      projRadiusPx: exactCssRadius
+    };
+  }
+
+  function computePinVisualDistance(cx, cy, tipX, tipY, headOffsetPx) {
+    const offset = Math.max(0, Number(headOffsetPx) || 0);
+    if (offset <= 0) {
+      return Math.hypot(tipX - cx, tipY - cy);
+    }
+    const clampedY = Math.max(tipY - offset, Math.min(tipY, cy));
+    return Math.hypot(tipX - cx, clampedY - cy);
   }
 
   function createEmbeddedPinElements() {
@@ -1435,6 +1967,70 @@ const PAGE_BRIDGE_SCRIPT = `
         }
       } else {
         // MapLibre / Mapbox (WebMercator EPSG:3857)
+        // 1. Prioriza os limites exatos dos tiles do mapa (ex: window.mapData.mapConfig.tile_sets[0].bounds no MapGenie)
+        try {
+          const tileSets =
+            window.mapData &&
+            window.mapData.mapConfig &&
+            Array.isArray(window.mapData.mapConfig.tile_sets)
+              ? window.mapData.mapConfig.tile_sets
+              : null;
+          if (tileSets && tileSets.length > 0 && tileSets[0] && tileSets[0].bounds) {
+            const bByZ = tileSets[0].bounds;
+            const zKeys = Object.keys(bByZ)
+              .map(Number)
+              .filter((z) => Number.isFinite(z) && z >= 0)
+              .sort((a, b) => b - a);
+            for (let i = 0; i < zKeys.length; i++) {
+              const z = zKeys[i];
+              const zb = bByZ[String(z)];
+              if (
+                zb &&
+                zb.x &&
+                zb.y &&
+                Number.isFinite(Number(zb.x.min)) &&
+                Number.isFinite(Number(zb.x.max)) &&
+                Number.isFinite(Number(zb.y.min)) &&
+                Number.isFinite(Number(zb.y.max))
+              ) {
+                const n = Math.pow(2, z);
+                const west = (Number(zb.x.min) / n) * 360 - 180;
+                const east = ((Number(zb.x.max) + 1) / n) * 360 - 180;
+                const tileToLat = function(ty) {
+                  const rad = Math.atan(Math.sinh(Math.PI * (1 - (2 * ty) / n)));
+                  return (rad * 180) / Math.PI;
+                };
+                let north = tileToLat(Number(zb.y.min));
+                let south = tileToLat(Number(zb.y.max) + 1);
+                if (south > north) {
+                  const tmp = south;
+                  south = north;
+                  north = tmp;
+                }
+                const startLat = Number(
+                  window.mapData.mapConfig.start_lat ??
+                    (typeof map.getCenter === 'function' ? map.getCenter().lat : NaN)
+                );
+                if (
+                  Number.isFinite(startLat) &&
+                  (startLat < south - 0.25 || startLat > north + 0.25) &&
+                  startLat >= -north - 0.25 &&
+                  startLat <= -south + 0.25
+                ) {
+                  const flippedSouth = -north;
+                  const flippedNorth = -south;
+                  south = flippedSouth;
+                  north = flippedNorth;
+                }
+                if (Math.abs(east - west) > 1e-6 && Math.abs(north - south) > 1e-6) {
+                  return { west: west, east: east, south: south, north: north, crsType: 'EPSG:3857' };
+                }
+              }
+            }
+          }
+        } catch (_) {}
+
+        // 2. Fontes com bounds específicos (ignorando o default global [-180..180, -85..85] do MapLibre)
         if (typeof map.getStyle === 'function') {
           const style = map.getStyle();
           if (style && style.sources && typeof style.sources === 'object') {
@@ -1443,7 +2039,15 @@ const PAGE_BRIDGE_SCRIPT = `
               const s = srcs[i];
               if (s && s.bounds) {
                 const parsedSrc = parseBoundsLike(s.bounds);
-                if (parsedSrc) return { ...parsedSrc, crsType: 'EPSG:3857' };
+                if (
+                  parsedSrc &&
+                  !(
+                    Math.abs(parsedSrc.east - parsedSrc.west) >= 350 &&
+                    Math.abs(parsedSrc.north - parsedSrc.south) >= 160
+                  )
+                ) {
+                  return { ...parsedSrc, crsType: 'EPSG:3857' };
+                }
               }
             }
           }
@@ -1459,6 +2063,41 @@ const PAGE_BRIDGE_SCRIPT = `
   }
 
   window.__glmApi = {
+    __version: BRIDGE_VERSION,
+    __dispose() {
+      const snapshot = {
+        lastPos: lastPos,
+        currentIconDataUrl: currentIconDataUrl,
+        currentAnchorBottom: currentAnchorBottom,
+        proximityRadiusVisible: proximityRadiusVisible,
+        proximityRadiusDistance: proximityRadiusDistance,
+        proximityDeltaMapX: proximityDeltaMapX,
+        proximityDeltaMapY: proximityDeltaMapY,
+        proximityActiveColor: proximityActiveColor,
+        keepIconVisibleEnabled: keepIconVisibleEnabled
+      };
+      if (autoPanWatchTimer) { clearInterval(autoPanWatchTimer); autoPanWatchTimer = null; }
+      if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null; }
+      if (postPanVerifyTimer) { clearTimeout(postPanVerifyTimer); postPanVerifyTimer = null; }
+      if (windowListenersBound) {
+        windowListenersBound = false;
+        window.removeEventListener('pointerup', releaseUserMapDrag, true);
+        window.removeEventListener('mouseup', releaseUserMapDrag, true);
+        window.removeEventListener('pointercancel', releaseUserMapDrag, true);
+        window.removeEventListener('blur', releaseUserMapDrag);
+        window.removeEventListener('resize', onWindowResize);
+        document.removeEventListener('click', onDocumentClickRecheck, true);
+      }
+      try { if (leafletMarker && leafletMarker.remove) leafletMarker.remove(); } catch (_) {}
+      try { if (leafletCustomEl && leafletCustomEl.remove) leafletCustomEl.remove(); } catch (_) {}
+      try { if (mapboxMarker && mapboxMarker.remove) mapboxMarker.remove(); } catch (_) {}
+      try { if (mapboxCustomEl && mapboxCustomEl.remove) mapboxCustomEl.remove(); } catch (_) {}
+      leafletMarker = null;
+      leafletCustomEl = null;
+      mapboxMarker = null;
+      mapboxCustomEl = null;
+      return snapshot;
+    },
     async getEngineInfo() {
       try {
         let detected = detectMapEngine();
@@ -1524,9 +2163,10 @@ const PAGE_BRIDGE_SCRIPT = `
     setKeepIconVisible(p) {
       const enabled = typeof p === 'object' && p !== null ? !!p.enabled : !!p;
       keepIconVisibleEnabled = enabled;
-      if (!enabled) {
-        lastAutoPanAttempt = null;
-      }
+      lastAutoPanAttempt = null;
+      autoPanBusyUntil = 0;
+      userMapInteractUntil = 0;
+      isUserDraggingMap = false;
       const detected = detectMapEngine();
       if (detected && detected.map) {
         ensureAutoPanInteractBound(detected.map);
@@ -1647,25 +2287,16 @@ const PAGE_BRIDGE_SCRIPT = `
       if (!Number.isFinite(mapX) || !Number.isFinite(mapY)) return [];
 
       const radiusDistUnits = Math.max(5, Number(proximityRadiusDistance) || 120);
-      const radiusPx = getEffectiveRadiusPx(detected, { mapX, mapY });
-
-      let container = null;
-      let playerPt = null;
-      try {
-        if (detected.engine === 'leaflet') {
-          container = map.getContainer ? map.getContainer() : document.querySelector('.leaflet-container');
-          playerPt = map.latLngToContainerPoint([mapY, mapX]);
-        } else {
-          container = map.getCanvasContainer
-            ? map.getCanvasContainer()
-            : document.querySelector('.mapboxgl-canvas-container, .maplibregl-canvas-container');
-          playerPt = map.project([mapX, mapY]);
-        }
-      } catch (_) {
-        return [];
-      }
-      if (!container || !playerPt || !Number.isFinite(playerPt.x) || !Number.isFinite(playerPt.y)) return [];
-      const containerRect = container.getBoundingClientRect();
+      const circle = getRenderedCircleGeometry(detected, { mapX: mapX, mapY: mapY });
+      if (!circle) return [];
+      const container = circle.container;
+      const containerRect = circle.containerRect;
+      const radiusPx = circle.radiusPx;
+      const circleCx = circle.cx;
+      const circleCy = circle.cy;
+      const cssScaleX = circle.cssScaleX;
+      const cssScaleY = circle.cssScaleY;
+      const avgCssScale = (cssScaleX + cssScaleY) / 2;
 
       function averageRgbaBytes(data) {
         if (!data || !data.length) return null;
@@ -1784,8 +2415,11 @@ const PAGE_BRIDGE_SCRIPT = `
         if (locId === undefined || locId === null) return false;
         const key = String(locId);
         try {
+          const st = getStoreStateSafe();
           const candidates = [
-            window.store && window.store.getState && window.store.getState().user && window.store.getState().user.foundLocations,
+            st && st.user && st.user.foundLocations,
+            st && st.user && st.user.locations,
+            st && st.map && st.map.foundLocations,
             window.user && (window.user.locations || window.user.foundLocations),
             md && md.foundLocations,
             md && md.user && md.user.foundLocations
@@ -1820,29 +2454,40 @@ const PAGE_BRIDGE_SCRIPT = `
               const cand = idx.locList[i];
               const dLng = cand.lng - targetLng;
               const dLat = cand.lat - targetLat;
-              if (Math.abs(dLng) > 0.02 || Math.abs(dLat) > 0.02) continue;
+              if (Math.abs(dLng) > 0.015 || Math.abs(dLat) > 0.015) continue;
               const d = dLng * dLng + dLat * dLat;
               if (d < bestDist) {
                 bestDist = d;
                 best = cand.loc;
               }
             }
-            if (best && bestDist <= 0.0004) {
+            if (best && bestDist <= 0.000225) {
               loc = best;
               locId = best.id ?? locId;
             }
           }
 
-          const catId = (loc && loc.category_id) ?? p.category_id ?? p.categoryId ?? p.category;
+          let catId = (loc && loc.category_id) ?? p.category_id ?? p.categoryId ?? p.category;
+          const spriteRef = p.icon || p.marker || p.pin || p.icon_image || p.iconImage || null;
+          if ((catId === undefined || catId === null) && spriteRef && idx.spriteToCatId) {
+            catId = idx.spriteToCatId.get(String(spriteRef)) ?? null;
+          }
           const cat = catId !== undefined && catId !== null ? idx.catById.get(String(catId)) || null : null;
-          const isFound = isLocationMarkedFound(idx.md, loc ? loc.id : locId);
+          const resolvedId = (loc && loc.id) ?? locId ?? null;
+          const isFound = isLocationMarkedFound(idx.md, resolvedId);
+          const isVisibleCat = isCategoryCurrentlyVisible(catId, idx);
+          const catColor = resolveCategoryColor(cat, idx);
+          const headOffsetPx = resolvePinHeadOffsetPx(idx, catId, spriteRef, detected.engine);
 
           return {
-            id: (loc && loc.id) ?? locId ?? null,
+            id: resolvedId,
+            categoryId: catId ?? null,
             title: sanitizeMarkerLabel((loc && (loc.title || loc.name)) || (cat && (cat.title || cat.name))),
             categoryTitle: sanitizeMarkerLabel(cat && (cat.title || cat.name)),
-            color: (cat && (cat.color || cat.hex_color)) || (loc && loc.color) || null,
-            found: isFound
+            color: catColor || (loc && loc.color) || null,
+            found: isFound,
+            categoryVisible: isVisibleCat,
+            headOffsetPx: headOffsetPx
           };
         } catch (_) {
           return null;
@@ -1992,11 +2637,22 @@ const PAGE_BRIDGE_SCRIPT = `
       }
 
       const resultsById = new Map();
+      function buildUnifiedItemKey(entityId, lng, lat, label) {
+        if (entityId !== undefined && entityId !== null && String(entityId).length > 0) {
+          return 'item:' + String(entityId);
+        }
+        if (Number.isFinite(lng) && Number.isFinite(lat)) {
+          return 'coord:' + Number(lng).toFixed(4) + ',' + Number(lat).toFixed(4) + ':' + label;
+        }
+        return 'lbl:' + label;
+      }
+
       function upsertResult(id, label, distPx, color) {
         const clean = sanitizeMarkerLabel(label);
         if (!clean || !id) return;
-        const roundedDist = Math.round(distPx);
-        const distanceMap = Math.max(0, Math.round((distPx / Math.max(1e-3, radiusPx)) * radiusDistUnits));
+        const clampedDist = Math.max(0, distPx);
+        const roundedDist = Math.round(clampedDist);
+        const distanceMap = Math.max(0, Math.round((clampedDist / Math.max(1e-3, radiusPx)) * radiusDistUnits));
         const existing = resultsById.get(id);
         if (!existing) {
           resultsById.set(id, {
@@ -2011,7 +2667,58 @@ const PAGE_BRIDGE_SCRIPT = `
             existing.distancePx = roundedDist;
             existing.distanceMap = distanceMap;
           }
+          if (clean.length > existing.label.length && existing.label.length < 18) {
+            existing.label = clean;
+          }
           if (!existing.color && color) existing.color = color;
+        }
+      }
+
+      const dataIdx = getMapDataIndex();
+
+      // 1. Varredura direta nas coordenadas das localizações da store/mapData (imune a cluster, colisão ou borda da viewport)
+      if (dataIdx && dataIdx.locList.length > 0) {
+        for (let i = 0; i < dataIdx.locList.length; i++) {
+          const entry = dataIdx.locList[i];
+          const loc = entry.loc;
+          if (!loc) continue;
+          const locId = entry.id ?? loc.id;
+          const catId = loc.category_id ?? loc.categoryId ?? loc.category;
+          if (onlyActive) {
+            if (loc.found || loc.collected || loc.completed || loc.hidden || loc.disabled || loc.active === false) {
+              continue;
+            }
+            if (isLocationMarkedFound(dataIdx.md, locId)) continue;
+            if (!isCategoryCurrentlyVisible(catId, dataIdx)) continue;
+          }
+          let pt = null;
+          try {
+            if (detected.engine === 'leaflet' && typeof map.latLngToContainerPoint === 'function') {
+              pt = map.latLngToContainerPoint([entry.lat, entry.lng]);
+            } else if (typeof map.project === 'function') {
+              pt = map.project([entry.lng, entry.lat]);
+            }
+          } catch (_) {}
+          if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+
+          const headOffset = resolvePinHeadOffsetPx(dataIdx, catId, loc.icon || loc.marker, detected.engine) * avgCssScale;
+          const dist = computePinVisualDistance(
+            circleCx,
+            circleCy,
+            pt.x * cssScaleX,
+            pt.y * cssScaleY,
+            headOffset
+          );
+          if (dist <= radiusPx) {
+            const cat = catId !== undefined && catId !== null ? dataIdx.catById.get(String(catId)) || null : null;
+            const label = sanitizeMarkerLabel(
+              loc.title || loc.name || (cat && (cat.title || cat.name))
+            );
+            if (!label) continue;
+            const rawColor = resolveCategoryColor(cat, dataIdx) || loc.color || null;
+            const id = buildUnifiedItemKey(locId, entry.lng, entry.lat, label);
+            upsertResult(id, label, dist, rawColor ? normalizeColor(String(rawColor)) : null);
+          }
         }
       }
 
@@ -2038,7 +2745,25 @@ const PAGE_BRIDGE_SCRIPT = `
           try { ll = lyr.getLatLng(); } catch (_) {}
           if (!ll || !Number.isFinite(ll.lat) || !Number.isFinite(ll.lng)) continue;
           const pt = map.latLngToContainerPoint([ll.lat, ll.lng]);
-          const dist = Math.hypot(pt.x - playerPt.x, pt.y - playerPt.y);
+          let dist;
+          if (el && el.getBoundingClientRect) {
+            const er = el.getBoundingClientRect();
+            if (er.width > 0 && er.height > 0 && er.width <= 84 && er.height <= 84) {
+              const nearX = Math.max(er.left - containerRect.left, Math.min(er.right - containerRect.left, circleCx));
+              const nearY = Math.max(er.top - containerRect.top, Math.min(er.bottom - containerRect.top, circleCy));
+              const centerDist = Math.hypot(
+                (er.left + er.width / 2) - containerRect.left - circleCx,
+                (er.top + er.height / 2) - containerRect.top - circleCy
+              );
+              const boxDist = Math.hypot(nearX - circleCx, nearY - circleCy);
+              dist = (boxDist + centerDist) / 2;
+            } else {
+              dist = computePinVisualDistance(circleCx, circleCy, pt.x * cssScaleX, pt.y * cssScaleY, 22 * avgCssScale);
+            }
+          } else {
+            dist = computePinVisualDistance(circleCx, circleCy, pt.x * cssScaleX, pt.y * cssScaleY, 22 * avgCssScale);
+          }
+
           if (dist <= radiusPx) {
             const fProps = (lyr.feature && lyr.feature.properties) || {};
             const domMeta = el ? extractDomElementMeta(el) : { entityId: null, label: null, color: null, collected: false };
@@ -2048,7 +2773,7 @@ const PAGE_BRIDGE_SCRIPT = `
               (lyr.options && (lyr.options.id ?? lyr.options.locationId)) ?? domMeta.entityId,
               [ll.lng, ll.lat]
             );
-            if (onlyActive && meta && meta.found) continue;
+            if (onlyActive && meta && (meta.found || meta.categoryVisible === false)) continue;
             const popupTxt = stripHtmlText(
               (lyr._tooltip && lyr._tooltip._content) ||
               (lyr._popup && typeof lyr._popup._content === 'string' ? lyr._popup._content.split(/<\\/h[1-6]>|<br/i)[0] : '')
@@ -2061,13 +2786,8 @@ const PAGE_BRIDGE_SCRIPT = `
               sanitizeMarkerLabel(popupTxt.slice(0, 64));
             if (!label) continue;
 
-            const stableKey =
-              (meta && meta.id) ??
-              fProps.id ??
-              domMeta.entityId ??
-              lyr._leaflet_id ??
-              (ll.lng.toFixed(4) + ',' + ll.lat.toFixed(4));
-            const id = 'lf:' + String(stableKey) + ':' + label;
+            const entityKey = (meta && meta.id) ?? fProps.id ?? domMeta.entityId ?? lyr._leaflet_id ?? null;
+            const id = buildUnifiedItemKey(entityKey, ll.lng, ll.lat, label);
             const rawOptColor =
               (meta && meta.color) ||
               fProps.color ||
@@ -2090,11 +2810,13 @@ const PAGE_BRIDGE_SCRIPT = `
         if (tagLower === 'svg' || tagLower === 'polygon' || tagLower === 'polyline') continue;
         if (!isElementActive(el) && onlyActive) continue;
         const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0 || rect.width > 72 || rect.height > 72) continue;
+        if (rect.width <= 0 || rect.height <= 0 || rect.width > 84 || rect.height > 84) continue;
 
         const mx = (rect.left + rect.width / 2) - containerRect.left;
         const my = (rect.top + rect.height / 2) - containerRect.top;
-        const dist = Math.hypot(mx - playerPt.x, my - playerPt.y);
+        const tipY = (rect.bottom - 2) - containerRect.top;
+        const clampedY = Math.max(my, Math.min(tipY, circleCy));
+        const dist = Math.hypot(mx - circleCx, clampedY - circleCy);
         if (dist <= radiusPx) {
           const domMeta = extractDomElementMeta(el);
           if (onlyActive && domMeta.collected) continue;
@@ -2102,9 +2824,9 @@ const PAGE_BRIDGE_SCRIPT = `
           let ll = null;
           try {
             if (detected.engine === 'leaflet' && typeof map.containerPointToLatLng === 'function') {
-              ll = map.containerPointToLatLng([mx, my]);
+              ll = map.containerPointToLatLng([mx / cssScaleX, my / cssScaleY]);
             } else if (typeof map.unproject === 'function') {
-              ll = map.unproject([mx, my]);
+              ll = map.unproject([mx / cssScaleX, my / cssScaleY]);
             }
           } catch (_) {}
 
@@ -2113,47 +2835,72 @@ const PAGE_BRIDGE_SCRIPT = `
             domMeta.entityId,
             ll && Number.isFinite(ll.lng) && Number.isFinite(ll.lat) ? [ll.lng, ll.lat] : null
           );
-          if (onlyActive && meta && meta.found) continue;
+          if (onlyActive && meta && (meta.found || meta.categoryVisible === false)) continue;
 
           const label = (meta && meta.title) || domMeta.label;
-          // Descarta elementos sem nome real identificável (nunca emite "Marcação próxima")
           if (!label) continue;
 
-          const stableCoord =
-            ll && Number.isFinite(ll.lng) && Number.isFinite(ll.lat)
-              ? ll.lng.toFixed(4) + ',' + ll.lat.toFixed(4)
-              : 'static';
-          const stableKey = (meta && meta.id) ?? domMeta.entityId ?? stableCoord;
-          const id = 'dom:' + String(stableKey) + ':' + label;
+          const entityKey = (meta && meta.id) ?? domMeta.entityId ?? null;
+          const id = buildUnifiedItemKey(
+            entityKey,
+            ll && Number.isFinite(ll.lng) ? ll.lng : NaN,
+            ll && Number.isFinite(ll.lat) ? ll.lat : NaN,
+            label
+          );
           const color =
-            (meta && meta.color ? normalizeColor(meta.color) : null) ||
+            (meta && meta.color ? normalizeColor(String(meta.color)) : null) ||
             domMeta.color ||
             extractDomColor(el);
           upsertResult(id, label, dist, color);
         }
       }
 
-      if (detected.engine === 'mapbox' && typeof map.queryRenderedFeatures === 'function') {
-        try {
-          const bbox = [
-            [Math.max(0, playerPt.x - radiusPx), Math.max(0, playerPt.y - radiusPx)],
-            [Math.min(containerRect.width, playerPt.x + radiusPx), Math.min(containerRect.height, playerPt.y + radiusPx)]
-          ];
-          const features = map.queryRenderedFeatures(bbox) || [];
-          for (let i = 0; i < features.length; i++) {
-            const f = features[i];
+      if (detected.engine === 'mapbox') {
+        const glFeatures = [];
+        if (typeof map.queryRenderedFeatures === 'function') {
+          try {
+            const cW = container.clientWidth || containerRect.width;
+            const cH = container.clientHeight || containerRect.height;
+            const pad = circle.projRadiusPx + 56;
+            const minBx = Math.max(0, circle.projCx - pad);
+            const minBy = Math.max(0, circle.projCy - pad);
+            const maxBx = Math.min(cW, circle.projCx + pad);
+            const maxBy = Math.min(cH, circle.projCy + pad);
+            if (maxBx > minBx && maxBy > minBy) {
+              const rendered = map.queryRenderedFeatures([[minBx, minBy], [maxBx, maxBy]]) || [];
+              for (let r = 0; r < rendered.length; r++) glFeatures.push(rendered[r]);
+            }
+          } catch (_) {}
+        }
+        // Complementa com querySourceFeatures quando não há store global de locations (cobre itens ocultados por colisão/borda)
+        if ((!dataIdx || dataIdx.locList.length === 0) && typeof map.querySourceFeatures === 'function' && typeof map.getStyle === 'function') {
+          try {
+            const style = map.getStyle();
+            const srcNames = style && style.sources ? Object.keys(style.sources) : [];
+            for (let s = 0; s < srcNames.length; s++) {
+              const sName = srcNames[s];
+              const sDef = style.sources[sName];
+              if (!sDef || sDef.type !== 'geojson') continue;
+              const srcFeats = map.querySourceFeatures(sName) || [];
+              for (let sf = 0; sf < srcFeats.length; sf++) glFeatures.push(srcFeats[sf]);
+            }
+          } catch (_) {}
+        }
+
+        for (let i = 0; i < glFeatures.length; i++) {
+          try {
+            const f = glFeatures[i];
             if (!f || !f.geometry || f.geometry.type !== 'Point' || !Array.isArray(f.geometry.coordinates)) continue;
             const props = f.properties || {};
             const layer = f.layer || {};
             const layout = layer.layout || {};
 
-            // Ignora agrupamentos (clusters) para alertar apenas itens reais
             if (props.cluster || props.point_count) continue;
 
-            // Ignora rótulos puramente textuais ou camadas do mapa base (ruas, bairros, regiões, água)
             const hasIconLayout = !!layout['icon-image'];
             const hasTextLayout = !!layout['text-field'];
             const hasItemMeta = !!(
+              props.id !== undefined ||
               props.category ||
               props.category_id ||
               props.categoryId ||
@@ -2206,7 +2953,7 @@ const PAGE_BRIDGE_SCRIPT = `
               ) {
                 continue;
               }
-              if (meta && meta.found) continue;
+              if (meta && (meta.found || meta.categoryVisible === false)) continue;
               if (
                 f.state &&
                 (f.state.collected ||
@@ -2227,7 +2974,14 @@ const PAGE_BRIDGE_SCRIPT = `
             }
 
             const pt = map.project([coords[0], coords[1]]);
-            const dist = Math.hypot(pt.x - playerPt.x, pt.y - playerPt.y);
+            const headOffset = ((meta && meta.headOffsetPx) || 0) * avgCssScale;
+            const dist = computePinVisualDistance(
+              circleCx,
+              circleCy,
+              pt.x * cssScaleX,
+              pt.y * cssScaleY,
+              headOffset
+            );
             if (dist <= radiusPx) {
               const rawLabel =
                 (meta && meta.title) ||
@@ -2241,17 +2995,16 @@ const PAGE_BRIDGE_SCRIPT = `
                 props.type ||
                 null;
               const label = sanitizeMarkerLabel(rawLabel);
-              // Descarta features sem nome real de item (nunca cai em layer.id ou "Evento próximo")
               if (!label) continue;
 
-              const stableKey =
+              const entityKey =
                 (meta && meta.id) ??
                 props.id ??
                 props.location_id ??
                 props.locationId ??
                 f.id ??
-                (coords[0].toFixed(4) + ',' + coords[1].toFixed(4));
-              const id = 'gl:' + String(stableKey) + ':' + label;
+                null;
+              const id = buildUnifiedItemKey(entityKey, coords[0], coords[1], label);
 
               const paint = layer.paint || {};
               let color =
@@ -2288,8 +3041,8 @@ const PAGE_BRIDGE_SCRIPT = `
               }
               upsertResult(id, label, dist, color);
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
       }
 
       const results = Array.from(resultsById.values());
@@ -2297,6 +3050,27 @@ const PAGE_BRIDGE_SCRIPT = `
       return results.slice(0, 12);
     }
   };
+
+  if (inheritedState && lastPos) {
+    try {
+      const det = detectMapEngine();
+      if (det) {
+        window.__glmApi.updateMarker({
+          mapX: lastPos.mapX,
+          mapY: lastPos.mapY,
+          angle: lastPos.angle,
+          iconDataUrl: currentIconDataUrl,
+          anchorBottom: currentAnchorBottom,
+          radiusVisible: proximityRadiusVisible,
+          radiusDistance: proximityRadiusDistance,
+          deltaMapX: proximityDeltaMapX,
+          deltaMapY: proximityDeltaMapY,
+          radiusColor: proximityActiveColor,
+          keepIconVisible: keepIconVisibleEnabled
+        });
+      }
+    } catch (_) {}
+  }
 })();
 `;
 

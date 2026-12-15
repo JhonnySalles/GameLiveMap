@@ -267,5 +267,97 @@ describe('HistoryService & MapHubComponent Persistence', () => {
     expect(restored.alerts.onlyActiveMarkers).toBeFalse();
     expect(restored.alerts.radiusDistance).toBe(180);
   });
+
+  it('deve manter escala e delta do histórico ao detectar bounds ou vincular emulador, e usar 0.00009 do preset GTA SA quando fora do histórico', async () => {
+    const fixture = TestBed.createComponent(MapHubComponent);
+    const comp = fixture.componentInstance;
+    spyOn(window, 'open');
+
+    const gtaSaPreset = {
+      schemaVersion: 1 as const,
+      id: 'gtasa-ps2-usa-slus20946-v103',
+      title: 'Grand Theft Auto - San Andreas',
+      gameId: 'SLUS-20946',
+      emulator: 'pcsx2' as const,
+      hashes: { pcsx2Uuid: '399a49ca', crc32: '399a49ca' },
+      memoryConfig: comp.activeProfile().memoryConfig,
+      worldDimensions: { minX: -3000, maxX: 3000, minY: -3000, maxY: 3000, width: 6000, height: 6000 },
+      defaultMapUrl: 'https://mapgenie.io/grand-theft-auto-san-andreas/maps/san-andreas',
+      mapCalibrations: {
+        mapgenie: {
+          scaleX: 0.00009,
+          scaleY: 0.00009,
+          baseGameX: 0,
+          baseGameY: 0,
+          baseMapX: 0,
+          baseMapY: 0,
+          adjustOffsetX: 0,
+          adjustOffsetY: 0,
+          projectionMode: 'mercator' as const
+        }
+      }
+    };
+
+    // 1) Fora do histórico: aplica escala 0.00009 do arquivo do jogo e preserva escala ao centralizar bounds
+    comp.applyGamePreset(gtaSaPreset, { notifyUser: false });
+    expect(comp.activeProfile().calibration.scaleX).toBe(0.00009);
+    expect(comp.activeProfile().calibration.scaleY).toBe(0.00009);
+
+    (comp as unknown as { applyDetectedMapEngineInfo: (i: unknown) => void }).applyDetectedMapEngineInfo({
+      detected: true,
+      engine: 'mapbox',
+      center: { mapX: 0.2, mapY: -0.2 },
+      mapBounds: { west: -0.8, east: 1.2, south: -1.2, north: 0.8, crsType: 'EPSG:3857' }
+    });
+    expect(comp.activeProfile().calibration.scaleX).toBe(0.00009);
+    expect(comp.activeProfile().calibration.scaleY).toBe(0.00009);
+    expect(comp.activeProfile().calibration.baseMapX).toBeCloseTo(0.2, 5);
+
+    // 2) Multiplicadores ×3 / ÷3 e stepper inteligente
+    comp.multiplyCalibrationScale(3);
+    expect(comp.activeProfile().calibration.scaleX).toBe(0.00027);
+    comp.multiplyCalibrationScale(1 / 3);
+    expect(comp.activeProfile().calibration.scaleX).toBe(0.00009);
+    comp.stepCalibrationScale('scaleX', -1);
+    expect(comp.activeProfile().calibration.scaleX).toBe(0.00008);
+
+    // 3) Salva no histórico com ΔX/ΔY customizado (mesmo se autoFitWorldBounds estivesse true antes)
+    comp.activeProfile.update((p) => ({ ...p, autoFitWorldBounds: true }));
+    comp.updateCalibrationField('adjustOffsetX', 0.42);
+    comp.updateCalibrationField('adjustOffsetY', -0.18);
+    comp.saveCurrentToHistory(false);
+
+    const saved = service.profiles()[0];
+    expect(saved.autoFitWorldBounds).toBeFalse();
+    expect(saved.calibration.scaleX).toBe(0.00008);
+    expect(saved.calibration.adjustOffsetX).toBe(0.42);
+    expect(saved.calibration.adjustOffsetY).toBe(-0.18);
+
+    // Restaura do histórico e simula mapBounds + vínculo do emulador para o mesmo jogo
+    comp.loadFromHistory(saved);
+    (comp as unknown as { applyDetectedMapEngineInfo: (i: unknown) => void }).applyDetectedMapEngineInfo({
+      detected: true,
+      engine: 'mapbox',
+      mapBounds: { west: -1, east: 1, south: -1, north: 1, crsType: 'EPSG:3857' }
+    });
+
+    spyOn(comp.bridge, 'connectDesktop').and.resolveTo({
+      connected: true,
+      memoryValid: true,
+      emulator: 'pcsx2',
+      gameId: 'SLUS-20946',
+      gameHash: '399a49ca',
+      gameTitle: 'Grand Theft Auto - San Andreas'
+    });
+    spyOn(comp.presetService, 'refreshPresets').and.resolveTo([gtaSaPreset]);
+    spyOn(comp.presetService, 'findMatchingPreset').and.returnValue(gtaSaPreset);
+
+    await comp.connectAndValidateEmulator();
+
+    expect(comp.activeProfile().calibration.scaleX).toBe(0.00008);
+    expect(comp.activeProfile().calibration.scaleY).toBe(0.00009);
+    expect(comp.activeProfile().calibration.adjustOffsetX).toBe(0.42);
+    expect(comp.activeProfile().calibration.adjustOffsetY).toBe(-0.18);
+  });
 });
 

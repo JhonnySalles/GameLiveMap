@@ -63,9 +63,22 @@
       "provider": "mapgenie",
       "name": "MapGenie — San Andreas",
       "url": "https://mapgenie.io/grand-theft-auto-san-andreas/maps/san-andreas",
-      "autoFitToMapBounds": true
+      "autoFitToMapBounds": false
     }
   ],
+  "mapCalibrations": {
+    "mapgenie": {
+      "scaleX": 0.00009,
+      "scaleY": 0.00009,
+      "baseGameX": 0,
+      "baseGameY": 0,
+      "baseMapX": 0,
+      "baseMapY": 0,
+      "adjustOffsetX": 0,
+      "adjustOffsetY": 0,
+      "projectionMode": "mercator"
+    }
+  },
   "notes": "Ponteiro CWorld::Players[0].m_pPed (0x007095D0) -> CPlaceable::m_matrix (+0x14) de 2 níveis com fallback CSimpleTransform (+0x04), bitmask de veículo (*(ped+0x4A5) & 0x01) -> *(ped+0x5CC), RC 0x0070967C e grade CRadar 12x12 de 500x500 (-3000 a +3000)."
 }
 

@@ -155,8 +155,21 @@ export class HistoryService {
     }
 
     const rawCal = profile.calibration;
-    const numOr = (v: unknown, fallback: number): number =>
-      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    const numOr = (v: unknown, fallback: number): number => {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        return v;
+      }
+      if (typeof v === 'string') {
+        const cleaned = v.trim().replace(',', '.');
+        if (cleaned !== '') {
+          const parsed = Number(cleaned);
+          if (Number.isFinite(parsed)) {
+            return parsed;
+          }
+        }
+      }
+      return fallback;
+    };
 
     const normalized: GameProfile = {
       id: String(profile.id || `profile-${Date.now()}`),
