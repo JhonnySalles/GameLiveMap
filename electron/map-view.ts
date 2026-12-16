@@ -20,7 +20,59 @@ export interface MapEngineInfo {
 
 const EARLY_HOOK_SCRIPT = `
 (function() {
-  if (window.__glmEarlyHook) return;
+  function claimMapbox(inst) {
+    if (
+      !inst ||
+      typeof inst !== 'object' ||
+      typeof inst.getCenter !== 'function' ||
+      typeof inst.project !== 'function' ||
+      typeof inst.unproject !== 'function' ||
+      typeof inst.on !== 'function'
+    ) {
+      return false;
+    }
+    // Ignora HTMLElement (ex: JeanRopke window.map === #map)
+    if (typeof Node !== 'undefined' && inst instanceof Node) return false;
+    window.__glmMapboxMap = inst;
+    return true;
+  }
+
+  function installCanvasContainerHook() {
+    if (window.__glmCanvasHookInstalled) return;
+    try {
+      Object.defineProperty(Object.prototype, '_canvasContainer', {
+        configurable: true,
+        enumerable: false,
+        get() { return undefined; },
+        set(val) {
+          Object.defineProperty(this, '_canvasContainer', {
+            value: val,
+            writable: true,
+            enumerable: true,
+            configurable: true
+          });
+          if (
+            val &&
+            val.classList &&
+            (val.classList.contains('maplibregl-canvas-container') ||
+              val.classList.contains('mapboxgl-canvas-container'))
+          ) {
+            if (claimMapbox(this)) {
+              try { delete Object.prototype._canvasContainer; } catch (_) {}
+              window.__glmCanvasHookInstalled = false;
+            }
+          }
+        }
+      });
+      window.__glmCanvasHookInstalled = true;
+    } catch (_) {}
+  }
+
+  // Preload pode ter setado __glmEarlyHook sem o hook ESM — completa o que faltar
+  if (window.__glmEarlyHook) {
+    if (!window.__glmMapboxMap) installCanvasContainerHook();
+    return;
+  }
   window.__glmEarlyHook = true;
 
   const origBind = Function.prototype.bind;
@@ -41,14 +93,7 @@ const EARLY_HOOK_SCRIPT = `
         ) {
           window.__glmLeafletMap = thisArg;
           restoreBind();
-        } else if (
-          typeof thisArg.getCenter === 'function' &&
-          typeof thisArg.project === 'function' &&
-          typeof thisArg.unproject === 'function' &&
-          typeof thisArg.getCanvasContainer === 'function' &&
-          typeof thisArg.on === 'function'
-        ) {
-          window.__glmMapboxMap = thisArg;
+        } else if (claimMapbox(thisArg)) {
           restoreBind();
         }
       } catch (_) {}
@@ -58,31 +103,7 @@ const EARLY_HOOK_SCRIPT = `
   Function.prototype.bind = hookedBind;
 
   // Captura MapLibre/Mapbox em bundles ES/Rolldown que usam arrow functions (sem .bind)
-  try {
-    Object.defineProperty(Object.prototype, '_canvasContainer', {
-      configurable: true,
-      enumerable: false,
-      get() { return undefined; },
-      set(val) {
-        Object.defineProperty(this, '_canvasContainer', {
-          value: val,
-          writable: true,
-          enumerable: true,
-          configurable: true
-        });
-        if (
-          val &&
-          val.classList &&
-          (val.classList.contains('maplibregl-canvas-container') ||
-            val.classList.contains('mapboxgl-canvas-container'))
-        ) {
-          window.__glmMapboxMap = this;
-          try { delete Object.prototype._canvasContainer; } catch (_) {}
-          restoreAll();
-        }
-      }
-    });
-  } catch (_) {}
+  installCanvasContainerHook();
 
   function hookLeaflet(L) {
     if (!L) return;
@@ -141,7 +162,11 @@ const EARLY_HOOK_SCRIPT = `
       clearInterval(leafletTimer);
       leafletTimer = null;
     }
-    try { delete Object.prototype._canvasContainer; } catch (_) {}
+    // Só remove o hook ESM depois de capturar a instância MapLibre/Mapbox
+    if (window.__glmMapboxMap || window.__glmLeafletMap) {
+      try { delete Object.prototype._canvasContainer; } catch (_) {}
+      window.__glmCanvasHookInstalled = false;
+    }
   }
   function hookedClassListAdd() {
     for (let i = 0; i < arguments.length; i++) {
@@ -183,8 +208,12 @@ const EARLY_HOOK_SCRIPT = `
       clearInterval(leafletTimer);
       leafletTimer = null;
     }
-    try { delete Object.prototype._canvasContainer; } catch (_) {}
-  }, 10000);
+    // JeanRopke SPA pode criar o mapa tarde — só limpa o hook se já capturou
+    if (window.__glmMapboxMap || window.__glmLeafletMap) {
+      try { delete Object.prototype._canvasContainer; } catch (_) {}
+      window.__glmCanvasHookInstalled = false;
+    }
+  }, 60000);
   function watchLeaflet(obj) {
     if (!obj || typeof obj !== 'object') return;
     if (obj.Map) { hookLeaflet(obj); return; }
@@ -212,7 +241,7 @@ const EARLY_HOOK_SCRIPT = `
     lib.Map = new Proxy(Orig, {
       construct(t, a, nt) {
         const inst = Reflect.construct(t, a, nt);
-        window.__glmMapboxMap = inst;
+        claimMapbox(inst);
         restoreBind();
         return inst;
       }
@@ -247,7 +276,7 @@ const EARLY_HOOK_SCRIPT = `
 
 const PAGE_BRIDGE_SCRIPT = `
 (function() {
-  const BRIDGE_VERSION = 4;
+  const BRIDGE_VERSION = 6;
   if (window.__glmApi && window.__glmApi.__version === BRIDGE_VERSION) return;
 
   let inheritedState = null;
@@ -657,19 +686,20 @@ const PAGE_BRIDGE_SCRIPT = `
     }
     if (!autoPanWatchTimer) {
       autoPanWatchTimer = setInterval(function() {
-        if (!keepIconVisibleEnabled || !lastPos || isMarkerDragging || isUserDraggingMap) return;
+        if (!keepIconVisibleEnabled || isMarkerDragging || isUserDraggingMap) return;
         const det = detectMapEngine();
-        if (det && det.map) {
-          ensureMarkerVisibleIfNeeded(det, lastPos, false);
-        }
+        if (!det || !det.map) return;
+        ensureAutoPanInteractBound(det.map);
+        if (!lastPos) return;
+        ensureMarkerVisibleIfNeeded(det, lastPos, false);
       }, 220);
     }
   }
 
   function ensureAutoPanInteractBound(map) {
     ensureGlobalBridgeListeners();
-    if (!map || map.__glmAutoPanBoundV4 || typeof map.on !== 'function') return;
-    map.__glmAutoPanBoundV4 = true;
+    if (!map || map.__glmAutoPanBoundV5 || typeof map.on !== 'function') return;
+    map.__glmAutoPanBoundV5 = true;
     try {
       map.on('dragstart', function() {
         if (!isProgrammaticAutoPan && !isMarkerDragging) {
@@ -714,11 +744,20 @@ const PAGE_BRIDGE_SCRIPT = `
 
     try {
       const overlays = document.querySelectorAll(
-        '#header, nav.fixed-top, #left-sidebar, #right-sidebar, #checklist-sidebar, #blobby-overlay, .pgStickyFooter'
+        '#header, nav.fixed-top, #left-sidebar, #right-sidebar, #sidebar, aside.sidebar, #checklist-sidebar, #blobby-overlay, .pgStickyFooter'
       );
       for (let i = 0; i < overlays.length; i++) {
         const ov = overlays[i];
-        if (!ov || (ov.classList && ov.classList.contains('closed'))) continue;
+        // MapGenie: .closed | JeanRopke: menu recolhido / fora da área útil
+        if (
+          !ov ||
+          (ov.classList &&
+            (ov.classList.contains('closed') ||
+              ov.classList.contains('menu-closed') ||
+              ov.classList.contains('is-closed')))
+        ) {
+          continue;
+        }
         const cs = getComputedStyle(ov);
         if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.05) {
           continue;
@@ -756,6 +795,133 @@ const PAGE_BRIDGE_SCRIPT = `
     return 1 - (1 - t) * (1 - t);
   }
 
+  /**
+   * Resolve o viewport da câmera no mesmo espaço de map.project() / latLngToContainerPoint.
+   * No MapGenie (MapLibre) o .maplibregl-canvas-container tem clientHeight=0 — nunca usá-lo.
+   */
+  function resolveCameraViewport(detected, map) {
+    if (detected.engine === 'leaflet') {
+      const container =
+        (typeof map.getContainer === 'function' && map.getContainer()) ||
+        document.querySelector('.leaflet-container');
+      if (!container) return null;
+      const rect = container.getBoundingClientRect();
+      if (!(rect.width > 120 && rect.height > 120)) return null;
+      const camW = container.clientWidth > 0 ? container.clientWidth : rect.width;
+      const camH = container.clientHeight > 0 ? container.clientHeight : rect.height;
+      if (!(camW > 120 && camH > 120)) return null;
+      return { container: container, rect: rect, camW: camW, camH: camH };
+    }
+
+    let container =
+      (typeof map.getContainer === 'function' && map.getContainer()) ||
+      document.querySelector('.maplibregl-map, .mapboxgl-map');
+    // Ignorar canvas-container de altura 0 (MapGenie / MapLibre)
+    if (
+      container &&
+      container.classList &&
+      (container.classList.contains('maplibregl-canvas-container') ||
+        container.classList.contains('mapboxgl-canvas-container')) &&
+      container.clientHeight < 120
+    ) {
+      container =
+        document.querySelector('.maplibregl-map, .mapboxgl-map') ||
+        (typeof map.getContainer === 'function' ? map.getContainer() : null);
+    }
+
+    let camW = 0;
+    let camH = 0;
+    try {
+      if (typeof map._containerDimensions === 'function') {
+        const dims = map._containerDimensions();
+        if (dims && dims.length >= 2) {
+          camW = Number(dims[0]) || 0;
+          camH = Number(dims[1]) || 0;
+        }
+      }
+    } catch (_) {}
+
+    if (!(camW > 120 && camH > 120)) {
+      try {
+        const canvas = typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+        if (canvas) {
+          const dpr = window.devicePixelRatio || 1;
+          camW = canvas.clientWidth || canvas.width / dpr || 0;
+          camH = canvas.clientHeight || canvas.height / dpr || 0;
+        }
+      } catch (_) {}
+    }
+
+    if (!(camW > 120 && camH > 120) && container) {
+      camW = container.clientWidth || 0;
+      camH = container.clientHeight || 0;
+    }
+
+    // Se o DOM do mapa diverge das dimensões da câmera, força resize (WebContentsView / layout tardio)
+    if (container && typeof map.resize === 'function') {
+      const contW = container.clientWidth || 0;
+      const contH = container.clientHeight || 0;
+      if (
+        contW > 120 &&
+        contH > 120 &&
+        camW > 120 &&
+        camH > 120 &&
+        (Math.abs(contW - camW) > 2 || Math.abs(contH - camH) > 2)
+      ) {
+        try {
+          map.resize();
+          if (typeof map._containerDimensions === 'function') {
+            const dims2 = map._containerDimensions();
+            if (dims2 && dims2.length >= 2) {
+              camW = Number(dims2[0]) || camW;
+              camH = Number(dims2[1]) || camH;
+            }
+          } else {
+            camW = contW;
+            camH = contH;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!(camW > 120 && camH > 120)) return null;
+
+    let rect = null;
+    try {
+      if (container) rect = container.getBoundingClientRect();
+      if (!rect || !(rect.width > 120 && rect.height > 120)) {
+        const canvas = typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+        if (canvas) {
+          rect = canvas.getBoundingClientRect();
+          if (!container) container = canvas;
+        }
+      }
+    } catch (_) {}
+    if (!rect || !(rect.width > 120 && rect.height > 120)) {
+      rect = { left: 0, top: 0, width: camW, height: camH, right: camW, bottom: camH };
+    }
+
+    return { container: container, rect: rect, camW: camW, camH: camH };
+  }
+
+  function jumpCameraTo(detected, map, lng, lat) {
+    try {
+      if (detected.engine === 'leaflet') {
+        if (typeof map.setView === 'function') {
+          map.setView([lat, lng], map.getZoom(), { animate: false });
+          return true;
+        }
+      } else if (typeof map.jumpTo === 'function') {
+        map.jumpTo({ center: [lng, lat] });
+        return true;
+      } else if (typeof map.setCenter === 'function') {
+        map.setCenter([lng, lat]);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function ensureMarkerVisibleIfNeeded(detected, pos, forceImmediate) {
     if (!keepIconVisibleEnabled || !detected || !detected.map || !pos || isMarkerDragging) return;
     const map = detected.map;
@@ -772,36 +938,32 @@ const PAGE_BRIDGE_SCRIPT = `
     }
     if (!forceImmediate && now < userMapInteractUntil) return;
 
-    let container = null;
     let pt = null;
     try {
       if (detected.engine === 'leaflet') {
-        container =
-          (typeof map.getContainer === 'function' && map.getContainer()) ||
-          document.querySelector('.leaflet-container');
         pt = map.latLngToContainerPoint([pos.mapY, pos.mapX]);
       } else {
-        container =
-          (typeof map.getContainer === 'function' && map.getContainer()) ||
-          (typeof map.getCanvasContainer === 'function' && map.getCanvasContainer()) ||
-          document.querySelector('.maplibregl-map, .mapboxgl-map, .maplibregl-canvas-container, .mapboxgl-canvas-container');
         pt = map.project([pos.mapX, pos.mapY]);
       }
     } catch (_) {
       return;
     }
-    if (!container || !pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
 
-    const rect = container.getBoundingClientRect();
-    if (!(rect.width > 120 && rect.height > 120)) return;
+    const viewport = resolveCameraViewport(detected, map);
+    if (!viewport) return;
 
-    const cssScaleX = container.clientWidth > 0 ? rect.width / container.clientWidth : 1;
-    const cssScaleY = container.clientHeight > 0 ? rect.height / container.clientHeight : 1;
+    const rect = viewport.rect;
+    const camW = viewport.camW;
+    const camH = viewport.camH;
+    // Overlays em CSS viewport → espaço da câmera (mesmo de map.project)
+    const scaleX = rect.width > 0 ? camW / rect.width : 1;
+    const scaleY = rect.height > 0 ? camH / rect.height : 1;
     const rawBox = computeUnobstructedMapBox(rect);
-    const visLeft = rawBox.visLeft / cssScaleX;
-    const visRight = rawBox.visRight / cssScaleX;
-    const visTop = rawBox.visTop / cssScaleY;
-    const visBottom = rawBox.visBottom / cssScaleY;
+    const visLeft = rawBox.visLeft * scaleX;
+    const visRight = rawBox.visRight * scaleX;
+    const visTop = rawBox.visTop * scaleY;
+    const visBottom = rawBox.visBottom * scaleY;
     const visW = visRight - visLeft;
     const visH = visBottom - visTop;
     if (!(visW > 110 && visH > 110)) return;
@@ -815,7 +977,7 @@ const PAGE_BRIDGE_SCRIPT = `
     const safeTop = visTop + triggerTop;
     const safeBottom = visBottom - triggerBottom;
 
-    // Ícone dentro da zona central segura: nenhum scroll necessário
+    // Ícone dentro da zona central segura: nenhum pan necessário
     if (pt.x >= safeLeft && pt.x <= safeRight && pt.y >= safeTop && pt.y <= safeBottom) {
       lastAutoPanAttempt = null;
       activeAutoPanTarget = null;
@@ -886,16 +1048,29 @@ const PAGE_BRIDGE_SCRIPT = `
       }
     } catch (_) {}
 
-    // Proteção temporária contra loop em maxBounds (somente após a animação + fallback terem concluído)
+    // Pan anterior sem efeito: jumpTo imediato em vez de zerar o eixo (evita 1s sem acompanhamento)
     if (!forceImmediate && currCenter && lastAutoPanAttempt && now >= lastAutoPanAttempt.doneAt) {
       if (now < lastAutoPanAttempt.retryAt) {
         const centerUnchangedLng = Math.abs(currCenter.lng - lastAutoPanAttempt.lng) < 1e-6;
         const centerUnchangedLat = Math.abs(currCenter.lat - lastAutoPanAttempt.lat) < 1e-6;
-        if (dx !== 0 && lastAutoPanAttempt.signX === Math.sign(dx) && centerUnchangedLng) {
-          dx = 0;
-        }
-        if (dy !== 0 && lastAutoPanAttempt.signY === Math.sign(dy) && centerUnchangedLat) {
-          dy = 0;
+        const sameSignStuck =
+          (dx !== 0 && lastAutoPanAttempt.signX === Math.sign(dx) && centerUnchangedLng) ||
+          (dy !== 0 && lastAutoPanAttempt.signY === Math.sign(dy) && centerUnchangedLat);
+        if (sameSignStuck && (centerUnchangedLng || centerUnchangedLat)) {
+          isProgrammaticAutoPan = true;
+          jumpCameraTo(detected, map, pos.mapX, pos.mapY);
+          setTimeout(function() { isProgrammaticAutoPan = false; }, 60);
+          lastAutoPanAttempt = {
+            lng: currCenter.lng,
+            lat: currCenter.lat,
+            signX: Math.sign(dx),
+            signY: Math.sign(dy),
+            doneAt: now + 80,
+            retryAt: now + 400
+          };
+          activeAutoPanTarget = { lng: pos.mapX, lat: pos.mapY, expiresAt: now + 80 };
+          autoPanBusyUntil = now + 80;
+          return;
         }
       } else {
         lastAutoPanAttempt = null;
@@ -965,15 +1140,9 @@ const PAGE_BRIDGE_SCRIPT = `
             Math.abs(Number(after.lat) - startSnap.lat) < 1e-7;
           if (unmoved) {
             isProgrammaticAutoPan = true;
-            if (detected.engine === 'leaflet') {
-              if (typeof map.setView === 'function') {
-                map.setView([fallbackTarget.lat, fallbackTarget.lng], map.getZoom(), { animate: false });
-              }
-            } else if (typeof map.jumpTo === 'function') {
-              map.jumpTo({ center: [fallbackTarget.lng, fallbackTarget.lat] });
-            } else if (typeof map.setCenter === 'function') {
-              map.setCenter([fallbackTarget.lng, fallbackTarget.lat]);
-            }
+            jumpCameraTo(detected, map, fallbackTarget.lng, fallbackTarget.lat);
+            // Libera o anti-loop para nova tentativa logo após o jump
+            lastAutoPanAttempt = null;
             setTimeout(function() { isProgrammaticAutoPan = false; }, 60);
           }
         } catch (_) {}
@@ -998,13 +1167,18 @@ const PAGE_BRIDGE_SCRIPT = `
           map.setView([targetCenter.lat, targetCenter.lng], map.getZoom());
         }
       } else {
-        if (typeof map.easeTo === 'function') {
+        // MapGenie / MapLibre: panTo([lng, lat]) no deslocamento longo; easeTo no curto
+        if (veryFar && typeof map.panTo === 'function') {
+          map.panTo([targetCenter.lng, targetCenter.lat]);
+        } else if (typeof map.easeTo === 'function') {
           map.easeTo({
             center: [targetCenter.lng, targetCenter.lat],
             duration: animDurationMs,
             easing: easeOutQuad,
             essential: true
           });
+        } else if (typeof map.panTo === 'function') {
+          map.panTo([targetCenter.lng, targetCenter.lat]);
         } else if (typeof map.panBy === 'function') {
           map.panBy([Math.round(dx), Math.round(dy)], {
             duration: animDurationMs,
@@ -1304,9 +1478,12 @@ const PAGE_BRIDGE_SCRIPT = `
   }
 
   function isMapboxMap(o) {
+    if (!o || typeof o !== 'object') return false;
+    // JeanRopke: window.map é HTMLDivElement #map — não confundir com a API
+    try {
+      if (typeof Node !== 'undefined' && o instanceof Node) return false;
+    } catch (_) {}
     return !!(
-      o &&
-      typeof o === 'object' &&
       typeof o.getCenter === 'function' &&
       typeof o.project === 'function' &&
       typeof o.unproject === 'function' &&
@@ -1460,6 +1637,50 @@ const PAGE_BRIDGE_SCRIPT = `
     L.Map.prototype.__glmHooked = true;
   }
 
+  function isDomNode(obj) {
+    try {
+      return typeof Node !== 'undefined' && obj instanceof Node;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** Reinstala captura ESM se o DOM MapLibre existe mas a instância ainda não foi pega (JeanRopke). */
+  function ensureLateMaplibreCaptureHook() {
+    if (mapboxMap || (window.__glmMapboxMap && isMapboxMap(window.__glmMapboxMap))) return;
+    const hasMlDom = document.querySelectorAll('.maplibregl-map, .mapboxgl-map').length > 0;
+    if (!hasMlDom) return;
+    if (window.__glmCanvasHookInstalled) return;
+    try {
+      Object.defineProperty(Object.prototype, '_canvasContainer', {
+        configurable: true,
+        enumerable: false,
+        get() { return undefined; },
+        set(val) {
+          Object.defineProperty(this, '_canvasContainer', {
+            value: val,
+            writable: true,
+            enumerable: true,
+            configurable: true
+          });
+          if (
+            val &&
+            val.classList &&
+            (val.classList.contains('maplibregl-canvas-container') ||
+              val.classList.contains('mapboxgl-canvas-container')) &&
+            isMapboxMap(this)
+          ) {
+            mapboxMap = this;
+            window.__glmMapboxMap = this;
+            try { delete Object.prototype._canvasContainer; } catch (_) {}
+            window.__glmCanvasHookInstalled = false;
+          }
+        }
+      });
+      window.__glmCanvasHookInstalled = true;
+    } catch (_) {}
+  }
+
   function detectMapEngine() {
     if (leafletMap && isLeafletMap(leafletMap)) return { engine: 'leaflet', map: leafletMap };
     if (mapboxMap && isMapboxMap(mapboxMap)) return { engine: 'mapbox', map: mapboxMap };
@@ -1473,7 +1694,10 @@ const PAGE_BRIDGE_SCRIPT = `
       return { engine: 'mapbox', map: mapboxMap };
     }
 
-    // Bindings lexicais globais (const/class no topo, ex: MapBase.map no JeanRopke GTA3Map)
+    // DOM MapLibre sem instância: reforça hook ESM (JeanRopke não expõe maplibregl global)
+    ensureLateMaplibreCaptureHook();
+
+    // Bindings lexicais globais (const/class no topo, ex: MapBase.map no JeanRopke legado Leaflet)
     try {
       if (typeof MapBase !== 'undefined' && MapBase && MapBase.map && isLeafletMap(MapBase.map)) {
         leafletMap = MapBase.map;
@@ -1481,7 +1705,8 @@ const PAGE_BRIDGE_SCRIPT = `
       }
     } catch (_) {}
     try {
-      if (typeof map !== 'undefined' && map) {
+      // JeanRopke moderno: `map` lexical / window.map é o HTMLElement #map — não é a API
+      if (typeof map !== 'undefined' && map && !isDomNode(map)) {
         if (isLeafletMap(map)) { leafletMap = map; return { engine: 'leaflet', map: leafletMap }; }
         if (isMapboxMap(map)) { mapboxMap = map; return { engine: 'mapbox', map: mapboxMap }; }
       }
@@ -1489,13 +1714,12 @@ const PAGE_BRIDGE_SCRIPT = `
 
     const priorityRoots = [window.map, window.MapBase, window.MG, window.app, window.mapInstance, window._map];
     for (const root of priorityRoots) {
-      if (root && typeof root === 'object') {
-        const found = deepFindMap(root, 2);
-        if (found) {
-          if (found.engine === 'leaflet') leafletMap = found.map;
-          if (found.engine === 'mapbox') mapboxMap = found.map;
-          return found;
-        }
+      if (!root || typeof root !== 'object' || isDomNode(root)) continue;
+      const found = deepFindMap(root, 2);
+      if (found) {
+        if (found.engine === 'leaflet') leafletMap = found.map;
+        if (found.engine === 'mapbox') mapboxMap = found.map;
+        return found;
       }
     }
 
@@ -1540,6 +1764,8 @@ const PAGE_BRIDGE_SCRIPT = `
       ', title=' + JSON.stringify(document.title) +
       ', state=' + document.readyState +
       ', earlyHook=' + (!!window.__glmEarlyHook) +
+      ', canvasHook=' + (!!window.__glmCanvasHookInstalled) +
+      ', glmMap=' + (!!window.__glmMapboxMap) +
       ', L=' + (!!window.L) + ', MapBase=' + hasMapBase + ', mb=' + (!!(window.mapboxgl || window.maplibregl)) +
       ', leafletDOM=' + lCount + ', mapboxDOM=' + mCount + (mKeys ? '[' + mKeys + ']' : '') + ', canvas=' + cCount + ', iframes=' + iframes;
   }
@@ -2167,6 +2393,8 @@ const PAGE_BRIDGE_SCRIPT = `
       autoPanBusyUntil = 0;
       userMapInteractUntil = 0;
       isUserDraggingMap = false;
+      // Arma o timer de acompanhamento mesmo antes da engine estar detectada
+      ensureGlobalBridgeListeners();
       const detected = detectMapEngine();
       if (detected && detected.map) {
         ensureAutoPanInteractBound(detected.map);
@@ -2174,7 +2402,7 @@ const PAGE_BRIDGE_SCRIPT = `
           ensureMarkerVisibleIfNeeded(detected, lastPos, true);
         }
       }
-      return !!detected;
+      return keepIconVisibleEnabled || !!detected;
     },
 
     setProximityRadius(p) {

@@ -6,9 +6,9 @@ const DEFAULT_MAPS: MapSource[] = [
     id: 'jeanropke-gta3',
     name: 'GTA III — Liberty City (JeanRopke)',
     game: 'Grand Theft Auto III',
-    provider: 'JeanRopke (Leaflet)',
+    provider: 'JeanRopke (MapLibre)',
     url: 'https://jeanropke.github.io/GTAIIIMap/',
-    description: 'Mapa interativo baseado em Leaflet com pacotes ocultos, rampas, missões e colecionáveis.'
+    description: 'Mapa interativo baseado em MapLibre com pacotes ocultos, rampas, missões e colecionáveis.'
   },
   {
     id: 'mapgenie-gta3',
