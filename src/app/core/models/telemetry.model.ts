@@ -2,6 +2,8 @@ export type EmulatorType = 'pcsx2' | 'retroarch' | 'none';
 export type MemoryDataType = 'float32' | 'int32';
 export type TelemetryResolverType =
   | 'generic'
+  | 'gta1-ps1'
+  | 'gta2-ps1'
   | 'gta3-renderware'
   | 'gtavc-renderware'
   | 'gtalcs-renderware'
@@ -39,6 +41,11 @@ export interface WorldDimensions {
   maxY: number;
   width: number;
   height: number;
+  /**
+   * When true, game Y grows toward south (screen-like / DMA GTA 1).
+   * Projection mirrors Y about (minY+maxY)/2 so MapGenie north stays up.
+   */
+  ySouthPositive?: boolean;
 }
 
 export interface MapGeoBounds {
@@ -153,11 +160,15 @@ export function projectGameToMap(
   gameY: number,
   cal: CalibrationConfig
 ): { mapX: number; mapY: number } {
+  const wb = cal.worldBounds;
+  const effectiveY =
+    wb?.ySouthPositive === true ? wb.minY + wb.maxY - gameY : gameY;
+
   const baseProjectedX = cal.baseMapX + (gameX - cal.baseGameX) * cal.scaleX;
 
   if (cal.projectionMode === 'mercator') {
     const baseMercDegY = latToMercatorDegY(cal.baseMapY);
-    const projectedMercDegY = baseMercDegY + (gameY - cal.baseGameY) * cal.scaleY;
+    const projectedMercDegY = baseMercDegY + (effectiveY - cal.baseGameY) * cal.scaleY;
     const baseProjectedY = mercatorDegYToLat(projectedMercDegY);
     return {
       mapX: baseProjectedX + cal.adjustOffsetX,
@@ -165,7 +176,7 @@ export function projectGameToMap(
     };
   }
 
-  const baseProjectedY = cal.baseMapY + (gameY - cal.baseGameY) * cal.scaleY;
+  const baseProjectedY = cal.baseMapY + (effectiveY - cal.baseGameY) * cal.scaleY;
   return {
     mapX: baseProjectedX + cal.adjustOffsetX,
     mapY: baseProjectedY + cal.adjustOffsetY

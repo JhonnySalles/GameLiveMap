@@ -13,6 +13,8 @@ Os **Resolvers** em `electron/resolvers/` isolam a lógica específica de leitur
 | [base-resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/base-resolver.ts) | Contrato e configuração base | `TelemetryResolverType`, `MemoryPollConfig`, `ResolvedTelemetry`, `GameTelemetryResolver` |
 | [shared-memory.utils.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/shared-memory.utils.ts) | Utilitários compartilhados de RAM e RenderWare | `parseHex`, `hasHexOffset`, `isValidPs2Pointer`, `readMaskedFlag`, `resolveRenderWareActiveEntity`, `readRenderWareMatrix` |
 | [generic-pointer.resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/generic-pointer.resolver.ts) | Resolver genérico padrão (1 ou 2 níveis) | `GenericPointerResolver` (`id = 'generic'`) |
+| [gta1-ps1.resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/gta1-ps1.resolver.ts) | Especialização GTA 1 PS1 (`SLUS-00106`) | `Gta1Ps1Resolver` (`id = 'gta1-ps1'`) |
+| [gta2-ps1.resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/gta2-ps1.resolver.ts) | Especialização GTA 2 PS1 (`SLUS-00789`) | `Gta2Ps1Resolver` (`id = 'gta2-ps1'`) |
 | [gta3-renderware.resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/gta3-renderware.resolver.ts) | Especialização GTA III (`SLUS-20062`) | `Gta3RenderWareResolver` (`id = 'gta3-renderware'`) |
 | [gtavc-renderware.resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/gtavc-renderware.resolver.ts) | Especialização GTA Vice City (`SLUS-20552`) | `GtaVcRenderWareResolver` (`id = 'gtavc-renderware'`) |
 | [gtalcs-renderware.resolver.ts](file:///f:/Projetos/GameLiveMap/electron/resolvers/gtalcs-renderware.resolver.ts) | Especialização GTA Liberty City Stories (`SLES-54135`) | `GtaLcsRenderWareResolver` (`id = 'gtalcs-renderware'`) |
@@ -29,6 +31,8 @@ Todo resolver implementa a interface `GameTelemetryResolver`:
 ```ts
 export type TelemetryResolverType =
   | 'generic'
+  | 'gta1-ps1'
+  | 'gta2-ps1'
   | 'gta3-renderware'
   | 'gtavc-renderware'
   | 'gtalcs-renderware'
@@ -68,7 +72,7 @@ export interface GameTelemetryResolver {
    - Caso contrário, resolve `ped` via `addressHex` (`isPointer`).
    - Se `vehiclePointerOffset` estiver definido e `readMaskedFlag` for verdadeiro, redireciona para `*(ped + vehiclePointerOffset)`.
 4. **`readRenderWareMatrix(adapter, matrixAddr, config)`:**
-   - Lê `[x, y, z]` em paralelo via `Promise.all`.
+   - Lê `[x, y, z]` em paralelo via `Promise.all` (`float32` ou `int32` conforme `config.dataType`).
    - Calcula a rotação horária compatível com CSS `rotate(...)` a partir do vetor Forward RenderWare (`+X = Leste`, `+Y = Norte`) usando **`Math.atan2(fx, fy)`**, ou lê `offsetAngle` escalar.
 
 ---
@@ -78,6 +82,8 @@ export interface GameTelemetryResolver {
 | Resolver | Estratégia de Resolução | Cadeia de Memória Validada |
 | :--- | :--- | :--- |
 | `GenericPointerResolver` (`generic`) | 1 nível (`addressHex` direto/ponteiro) + 2º nível opcional (`matrixPointerOffset`) sem lógica de veículo | Jogos diversos sem redirecionamento de veículo/RC |
+| `Gta1Ps1Resolver` (`gta1-ps1`) | `readInt32` X/Y/Z `/64` + heading `offsetAngle` (uint16) ou Δposição | Direto `0x0002C304` (`+0x0/+0x4/+0x8`); cluster HUD perto de armadura `0x0002C438` |
+| `Gta2Ps1Resolver` (`gta2-ps1`) | `readInt32` X/Y/Z `/16384` + heading `*(ped+0x168)+0x2C` uint16°×4 | Direto `0x00145A30` (`+0x0/+0x4/+0x8`); ped=`coords-0x1AC`; `offsetAngle` relativo ao sprite |
 | `Gta3RenderWareResolver` (`gta3-renderware`) | `resolveRenderWareActiveEntity` (`mask = 0xFF`) → `readRenderWareMatrix` inline na entidade | `*0x00510384` (RC) ou `*0x00510380` → `bInVehicle (+0x358)` → `m_pMyVehicle (+0x354)` → matriz inline `+0x30/+0x34/+0x38` |
 | `GtaVcRenderWareResolver` (`gtavc-renderware`) | `resolveRenderWareActiveEntity` (`mask = 0xFF`) → `readRenderWareMatrix` inline na entidade | `*0x005D13C4` (RC) ou `*0x005D13C0` → `bInVehicle (+0x3C0)` → `m_pMyVehicle (+0x3BC)` → matriz inline `+0x30/+0x34/+0x38` |
 | `GtaLcsRenderWareResolver` (`gtalcs-renderware`) | `readUint32` em `bInVehicle (+0x538)` (engine Rockstar Leeds `lw`) → `readRenderWareMatrix` inline na entidade | `*0x00409044` (RC) ou `*0x00409040` → `uint32(ped + 0x538) != 0` → `m_pMyVehicle (+0x534)` → matriz inline `+0x30/+0x34/+0x38` |
@@ -86,11 +92,13 @@ export interface GameTelemetryResolver {
 
 ### Roteamento Automático (`registry.ts`)
 `selectTelemetryResolver(config)` usa `REGISTRY[config.resolverType]` quando especificado; caso contrário, mantém retrocompatibilidade com perfis antigos inferindo automaticamente:
-1. `matrixPointerOffset` + `vehiclePointerOffset` → `gtasa-renderware` (`gtaSaResolver`).
-2. Endereços/offsets exclusivos do Vice City Stories (`0x004E4910`, `0x004E4914`, `0x480`) → `gtavcs-renderware` (`gtaVcsResolver`).
-3. Endereços/offsets exclusivos do Liberty City Stories (`0x00409040`, `0x00409044`, `0x534`) → `gtalcs-renderware` (`gtaLcsResolver`).
-4. Endereços/offsets exclusivos do Vice City (`0x005D13C0`, `0x005D13C4`, `0x3BC`) → `gtavc-renderware` (`gtaVcResolver`).
-5. Demais configs com `vehiclePointerOffset` / `remotePointerAddressHex` → `gta3-renderware` (`gta3Resolver`), ou `generic` (`genericResolver`).
+1. Endereço GTA 1 PS1 (`0x0002C304` / cluster `2c30`) → `gta1-ps1` (`gta1Resolver`).
+2. Endereço GTA 2 PS1 (`0x00145A30` / cluster `145a`) → `gta2-ps1` (`gta2Resolver`).
+3. `matrixPointerOffset` + `vehiclePointerOffset` → `gtasa-renderware` (`gtaSaResolver`).
+4. Endereços/offsets exclusivos do Vice City Stories (`0x004E4910`, `0x004E4914`, `0x480`) → `gtavcs-renderware` (`gtaVcsResolver`).
+5. Endereços/offsets exclusivos do Liberty City Stories (`0x00409040`, `0x00409044`, `0x534`) → `gtalcs-renderware` (`gtaLcsResolver`).
+6. Endereços/offsets exclusivos do Vice City (`0x005D13C0`, `0x005D13C4`, `0x3BC`) → `gtavc-renderware` (`gtaVcResolver`).
+7. Demais configs com `vehiclePointerOffset` / `remotePointerAddressHex` → `gta3-renderware` (`gta3Resolver`), ou `generic` (`genericResolver`).
 
 ---
 

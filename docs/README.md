@@ -111,6 +111,8 @@ GameLiveMap/
 │   │   ├── base-resolver.ts                  # Contrato GameTelemetryResolver e TelemetryResolverType
 │   │   ├── shared-memory.utils.ts            # Leitura CMatrix, bitmask de veículo e atan2(fx, fy)
 │   │   ├── generic-pointer.resolver.ts       # Resolver genérico 1 ou 2 níveis
+│   │   ├── gta1-ps1.resolver.ts              # GTA 1 PS1 (DMA Design int32 / 64)
+│   │   ├── gta2-ps1.resolver.ts              # GTA 2 PS1 (DMA Design int32 / 16384)
 │   │   ├── gta3-renderware.resolver.ts       # GTA III (CPlaceable inline)
 │   │   ├── gtavc-renderware.resolver.ts      # GTA Vice City (CPlaceable inline)
 │   │   ├── gtalcs-renderware.resolver.ts     # GTA Liberty City Stories (Rockstar Leeds inline + bInVehicle uint32)
@@ -121,13 +123,13 @@ GameLiveMap/
 │       └── emulator.worker.ts                # Loop de polling, RPCs de scan/conexão e broadcast WS
 │
 ├── public/assets/
-│   ├── game-presets/                         # Presets JSON padrão versionados (SLUS-20062, SLUS-20552, SLES-54135, SLUS-21590, SLUS-20946)
+│   ├── game-presets/                         # Presets JSON padrão (SLUS-00106, SLUS-00789, SLUS-20062, SLUS-20552, SLES-54135, SLUS-21590, SLUS-20946)
 │   └── player-icons/                         # 5 ícones PNG do jogador
 │
 ├── android/                                  # Projeto nativo Capacitor Android
 ├── offsets/                                  # Exemplo de offsets JSON
 ├── userscript/                               # Script Tampermonkey opcional
-├── plans/                                    # Relatórios técnicos de engenharia reversa (GTA III, VC, LCS, VCS e SA)
+├── plans/                                    # Relatórios técnicos de engenharia reversa (GTA 1/2, III, VC, LCS, VCS e SA)
 │
 └── docs/                                     # Documentação técnica do projeto
     ├── README.md                             # Este documento
@@ -185,7 +187,7 @@ Consulte [docs/ia_context/architecture_overview.md](ia_context/architecture_over
 - **`MapViewManager` ([map-view.ts](file:///f:/Projetos/GameLiveMap/electron/map-view.ts)):** gerencia as `WebContentsView`s do mapa e do banner flutuante (`toastView`), injeta `EARLY_HOOK_SCRIPT` + `PAGE_BRIDGE_SCRIPT`, intercepta módulos `*maplibre*` via Chrome DevTools Protocol (`Fetch.enable`) e expõe `window.__glmApi`.
 - **`Pcsx2PineAdapter` ([pcsx2-pine.adapter.ts](file:///f:/Projetos/GameLiveMap/electron/adapters/pcsx2-pine.adapter.ts)):** comunica-se diretamente com o socket TCP PINE do PCSX2 (`0x08` Version, `0x0B` Title, `0x0C` ID, `0x0D` UUID, `0x0E` GameVersion, leitura RAM `0x00`/`0x02`).
 - **`RetroArchUdpAdapter` ([retroarch-udp.adapter.ts](file:///f:/Projetos/GameLiveMap/electron/adapters/retroarch-udp.adapter.ts)):** executa comandos UDP `GET_STATUS` e `READ_CORE_MEMORY`.
-- **Resolvers ([electron/resolvers/](../electron/resolvers/)):** camada extensível por jogo (`generic`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`) detalhada em [docs/resolvers/README.md](resolvers/README.md).
+- **Resolvers ([electron/resolvers/](../electron/resolvers/)):** camada extensível por jogo (`generic`, `gta1-ps1`, `gta2-ps1`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`) detalhada em [docs/resolvers/README.md](resolvers/README.md).
 
 ---
 
@@ -207,13 +209,15 @@ Os presets seguem o contrato `GamePresetManifest` (`src/app/core/models/game-pre
   2. Código do jogo (`gameId` ou `hashes.elfName` normalizados)
   3. Título exato (`title`)
 - **Origens combinadas em `presets:list`:**
-  - `public/assets/game-presets/` (presets padrão embutidos: `SLUS-20062.json`, `SLUS-20552.json`, `SLES-54135.json`, `SLUS-21590.json` e `SLUS-20946.json`)
+  - `public/assets/game-presets/` (presets padrão embutidos: `SLUS-00106.json`, `SLUS-00789.json`, `SLUS-20062.json`, `SLUS-20552.json`, `SLES-54135.json`, `SLUS-21590.json` e `SLUS-20946.json`)
   - `<userData>/game-presets/` (presets importados via Drag & Drop ou salvos pelo usuário, sobrescrevendo padrões de mesmo `id`)
 
 ### Jogos Grand Theft Auto Suportados (Presets & Ponteiros Validados)
 
 | Jogo | Game ID & Versão Aceita | Ponteiro Base (`m_pPed` / `RC`) | Resolver & Lógica de Veículo | Grade `CRadar` | Relatório |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **GTA 1 (PS1)** | `SLUS-00106` (`NTSC-U`) | `0x0002C304` (direto) | `gta1-ps1` (`int32` `/64` em `+0x0/+0x4/+0x8`) | `256×256` blocos / cidade | [gta 1.md](../plans/gta%201.md) |
+| **GTA 2 (PS1)** | `SLUS-00789` (`NTSC-U`) | `0x00145A30` (direto) | `gta2-ps1` (`int32` `/16384` em `+0x0/+0x4/+0x8`) | `256×256` blocos / distrito | [gta 2.md](../plans/gta%202.md) |
 | **GTA III** | `SLUS-20062` **v1.40** (`NTSC-U`) | `0x00510380` / `0x00510384` | `gta3-renderware` (inline `+0x30..38`, byte `+0x358` → `+0x354`) | `8×8` (`-2000..+2000`) | [gta 3.md](../plans/gta%203.md) |
 | **GTA: Vice City** | `SLUS-20552` **v3.00** (`NTSC-U`) | `0x005D13C0` / `0x005D13C4` | `gtavc-renderware` (inline `+0x30..38`, byte `+0x3C0` → `+0x3BC`) | `8×8` (`-2000..+2000`) | [gta vice city.md](../plans/gta%20vice%20city.md) |
 | **GTA: Liberty City Stories** | `SLES-54135` **v1.01** (`PAL-M5`) | `0x00409040` / `0x00409044` | `gtalcs-renderware` (inline `+0x30..38`, `uint32 +0x538` → `+0x534`) | `8×8` (`-2000..+2000`) | [gta liberty city stories.md](../plans/gta%20liberty%20city%20stories.md) |

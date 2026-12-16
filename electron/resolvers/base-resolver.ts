@@ -2,6 +2,8 @@ import { EmulatorAdapter } from '../adapters/base';
 
 export type TelemetryResolverType =
   | 'generic'
+  | 'gta1-ps1'
+  | 'gta2-ps1'
   | 'gta3-renderware'
   | 'gtavc-renderware'
   | 'gtalcs-renderware'

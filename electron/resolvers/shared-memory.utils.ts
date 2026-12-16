@@ -90,22 +90,35 @@ export async function resolveRenderWareActiveEntity(
   return entityAddr;
 }
 
+async function readScalar(
+  adapter: EmulatorAdapter,
+  address: number,
+  dataType: MemoryPollConfig['dataType']
+): Promise<number | null> {
+  if (dataType === 'int32') {
+    return adapter.readInt32(address);
+  }
+  return adapter.readFloat32(address);
+}
+
 /**
- * Lê posição (X, Y, Z) e ângulo (vetor forward ou ângulo escalar) de uma CMatrix RenderWare.
+ * Lê posição (X, Y, Z) e ângulo (vetor forward ou ângulo escalar) a partir de um endereço-base
+ * (CMatrix RenderWare em float32, ou campos int32 genéricos quando `dataType === 'int32'`).
  */
 export async function readRenderWareMatrix(
   adapter: EmulatorAdapter,
   matrixAddr: number,
   config: MemoryPollConfig
 ): Promise<ResolvedTelemetry | null> {
+  const dataType = config.dataType === 'int32' ? 'int32' : 'float32';
   const xAddr = (matrixAddr + parseHex(config.offsetX)) >>> 0;
   const yAddr = (matrixAddr + parseHex(config.offsetY)) >>> 0;
   const zAddr = (matrixAddr + parseHex(config.offsetZ)) >>> 0;
 
   const [x, y, z] = await Promise.all([
-    adapter.readFloat32(xAddr),
-    adapter.readFloat32(yAddr),
-    adapter.readFloat32(zAddr)
+    readScalar(adapter, xAddr, dataType),
+    readScalar(adapter, yAddr, dataType),
+    readScalar(adapter, zAddr, dataType)
   ]);
 
   if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) {
@@ -115,8 +128,8 @@ export async function readRenderWareMatrix(
   let angle: number | undefined;
   if (hasHexOffset(config.offsetForwardX) && hasHexOffset(config.offsetForwardY)) {
     const [fx, fy] = await Promise.all([
-      adapter.readFloat32((matrixAddr + parseHex(config.offsetForwardX)) >>> 0),
-      adapter.readFloat32((matrixAddr + parseHex(config.offsetForwardY)) >>> 0)
+      readScalar(adapter, (matrixAddr + parseHex(config.offsetForwardX)) >>> 0, dataType),
+      readScalar(adapter, (matrixAddr + parseHex(config.offsetForwardY)) >>> 0, dataType)
     ]);
     if (
       fx !== null &&
@@ -129,7 +142,11 @@ export async function readRenderWareMatrix(
       angle = Math.atan2(fx, fy);
     }
   } else if (hasHexOffset(config.offsetAngle)) {
-    const rawAngle = await adapter.readFloat32((matrixAddr + parseHex(config.offsetAngle)) >>> 0);
+    const rawAngle = await readScalar(
+      adapter,
+      (matrixAddr + parseHex(config.offsetAngle)) >>> 0,
+      dataType
+    );
     if (rawAngle !== null && Number.isFinite(rawAngle)) {
       angle = rawAngle;
     }

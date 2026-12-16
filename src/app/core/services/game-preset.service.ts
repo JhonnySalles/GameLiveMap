@@ -39,7 +39,15 @@ export class GamePresetService {
 
     // Fallback Web / Mobile: carrega presets padrão + localStorage
     const map = new Map<string, GamePresetManifest>();
-    for (const assetFile of ['SLUS-20062.json', 'SLUS-20552.json', 'SLES-54135.json', 'SLUS-21590.json', 'SLUS-20946.json']) {
+    for (const assetFile of [
+      'SLUS-00106.json',
+      'SLUS-00789.json',
+      'SLUS-20062.json',
+      'SLUS-20552.json',
+      'SLES-54135.json',
+      'SLUS-21590.json',
+      'SLUS-20946.json'
+    ]) {
       try {
         const resp = await fetch(`assets/game-presets/${assetFile}`);
         if (resp.ok) {
@@ -90,11 +98,18 @@ export class GamePresetService {
       }
     }
 
-    const title = (params.gameTitle || '').trim().toLowerCase();
+    const title = (params.gameTitle || params.gameId || '').trim().toLowerCase();
     if (title) {
-      const byTitle = list.find((p) => p.title.trim().toLowerCase() === title);
-      if (byTitle) {
-        return byTitle;
+      const byExact = list.find((p) => p.title.trim().toLowerCase() === title);
+      if (byExact) {
+        return byExact;
+      }
+      const byIncludes = list.find((p) => {
+        const presetTitle = p.title.trim().toLowerCase();
+        return title.includes(presetTitle) || presetTitle.includes(title);
+      });
+      if (byIncludes) {
+        return byIncludes;
       }
     }
 

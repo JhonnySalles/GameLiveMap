@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "gta2-ps1-usa-slus00789",
+  "title": "Grand Theft Auto 2",
+  "gameId": "SLUS-00789",
+  "version": "1.0",
+  "platform": "PS1",
+  "emulator": "retroarch",
+  "hashes": {
+    "crc32": "f816b39f",
+    "elfName": "SLUS_007.89",
+    "elfMd5": "b85f733099e7dc8de267eb39d63b329e",
+    "elfSha1": "648f27afa9a83555e54fd97c9f398dbfad6f29fd",
+    "raMd5": "1c6e91420548c340c596b481073f3cc1"
+  },
+  "memoryConfig": {
+    "resolverType": "gta2-ps1",
+    "addressHex": "0x00145A30",
+    "isPointer": false,
+    "matrixPointerOffset": "",
+    "offsetX": "0x0",
+    "offsetY": "0x4",
+    "offsetZ": "0x8",
+    "offsetAngle": "0x2C",
+    "offsetForwardX": "",
+    "offsetForwardY": "",
+    "dataType": "int32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": 0,
+    "maxX": 256,
+    "minY": 0,
+    "maxY": 256,
+    "width": 256,
+    "height": 256,
+    "tileGrid": {
+      "cols": 1,
+      "rows": 1,
+      "tileSize": 256
+    },
+    "landmarks": [
+      {
+        "name": "Downtown — perto telefone / setas de missão (início)",
+        "x": 160.4,
+        "y": 139.2,
+        "z": 2.0
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto-2/maps/downtown-district",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Downtown District",
+      "url": "https://mapgenie.io/grand-theft-auto-2/maps/downtown-district",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Residential District",
+      "url": "https://mapgenie.io/grand-theft-auto-2/maps/residential-district",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Industrial District",
+      "url": "https://mapgenie.io/grand-theft-auto-2/maps/industrial-district",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "other",
+      "name": "gtamap.io — GTA 2 Map (grade 256×256)",
+      "url": "https://gtamap.io/gta-2-map/",
+      "autoFitToMapBounds": false
+    }
+  ],
+  "notes": "Motor DMA Design (não RenderWare). Posição int32 em ponto fixo (bloco = raw/16384) em 0x00145A30 (X/Y/Z), cluster da vida 0x00145A9A. Heading: ped = coords-0x1AC → *(ped+0x168) sprite → uint16 graus×4 em sprite+0x2C (offsetAngle). Grade ~0..256 por distrito. Validado RetroArch PCSX-ReARMed crc32=f816b39f."
+}

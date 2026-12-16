@@ -81,6 +81,31 @@ describe('TelemetryModel & Map-Distance Radius', () => {
     });
   });
 
+  it('deve espelhar Y na projeção quando worldBounds.ySouthPositive (GTA 1)', () => {
+    const world = {
+      minX: 0,
+      maxX: 256,
+      minY: 0,
+      maxY: 256,
+      width: 256,
+      height: 256,
+      ySouthPositive: true
+    };
+    const bounds = { west: -1, east: 1, south: -1, north: 1, crsType: 'Simple' };
+    const cal = computeCalibrationFromBounds(world, bounds)!;
+    expect(cal).not.toBeNull();
+    expect(cal.worldBounds?.ySouthPositive).toBeTrue();
+
+    const mid = projectGameToMap(128, 128, cal);
+    const southward = projectGameToMap(128, 128 + 40, cal);
+    const northward = projectGameToMap(128, 128 - 40, cal);
+
+    // Game Y+ is south → mapY must decrease (toward south bound).
+    expect(southward.mapY).toBeLessThan(mid.mapY);
+    // Game Y- is north → mapY must increase (toward north bound).
+    expect(northward.mapY).toBeGreaterThan(mid.mapY);
+  });
+
   it('deve calcular escala e deltas exatos para os tile bounds reais do GTA San Andreas no MapGenie', () => {
     const world = { minX: -3000, maxX: 3000, minY: -3000, maxY: 3000, width: 6000, height: 6000 };
     const gtaSaTileBounds = {

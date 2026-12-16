@@ -249,6 +249,11 @@ export class Pcsx2PineAdapter implements EmulatorAdapter {
     return buf ? buf.readUInt32LE(0) : null;
   }
 
+  async readInt32(address: number): Promise<number | null> {
+    const buf = await this.readBytes(address, 4);
+    return buf ? buf.readInt32LE(0) : null;
+  }
+
   async readFloat32(address: number): Promise<number | null> {
     const buf = await this.readBytes(address, 4);
     return buf ? buf.readFloatLE(0) : null;

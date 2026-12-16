@@ -26,8 +26,9 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
     }
 
     const parsed = this.parseStatus(statusResp);
-    const testMem = await this.readBytes(0x00000000, 4);
-    if (!testMem) {
+    // PCSX-ReARMed / PS1 often reject probe at 0x0 while gameplay RAM (0x10000+) works.
+    const memoryValid = await this.probeReadableMemory();
+    if (!memoryValid) {
       return {
         connected: true,
         memoryValid: false,
@@ -50,6 +51,17 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
     };
   }
 
+  private async probeReadableMemory(): Promise<boolean> {
+    const probeAddrs = [0x00010000, 0x00080000, 0x00100000, 0x00000000];
+    for (const addr of probeAddrs) {
+      const buf = await this.readBytes(addr, 4);
+      if (buf) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async disconnect(): Promise<void> {
     if (this.socket) {
       try {
@@ -62,14 +74,27 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
   }
 
   private parseStatus(raw: string): { gameId?: string; gameTitle?: string; gameHash?: string } {
-    // Ex: GET_STATUS PLAYING PlayStation 2,SLUS-20062,crc32=5e115fb6
+    // PS2: GET_STATUS PLAYING PlayStation 2,SLUS-20062,crc32=5e115fb6
+    // PS1: GET_STATUS PLAYING playstation,Grand Theft Auto 2 [USA] [PS1],crc32=f816b39f
+    //      or: playstation,SLUS-00789,crc32=f816b39f
     const trimmed = raw.trim();
-    const parts = trimmed.split(' ').slice(2).join(' ').split(',');
-    const gameTitle = parts[1]?.trim();
+    const parts = trimmed
+      .split(' ')
+      .slice(2)
+      .join(' ')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
     const crcPart = parts.find((p) => p.toLowerCase().includes('crc32='));
     const gameHash = crcPart ? crcPart.replace(/.*crc32=/i, '').trim().toLowerCase() : undefined;
-    const gameId = gameTitle || gameHash;
-    return { gameId, gameTitle, gameHash };
+    const serialRe = /^[A-Z]{4}-\d{5}$/i;
+    const serialField = parts.find((p) => serialRe.test(p));
+    const contentFields = parts.filter((p) => !p.toLowerCase().includes('crc32='));
+    // Skip platform token (playstation / "PlayStation 2") when looking for title
+    const titleCandidate = contentFields.find((p) => !/^playstation/i.test(p) && !serialRe.test(p));
+    const gameTitle = titleCandidate || (serialField ? undefined : contentFields[1]) || contentFields[0];
+    const gameId = serialField || gameTitle || gameHash;
+    return { gameId, gameTitle: gameTitle || serialField, gameHash };
   }
 
   private sendCommand(command: string, timeoutMs = 1200): Promise<string | null> {
@@ -144,6 +169,11 @@ export class RetroArchUdpAdapter implements EmulatorAdapter {
   async readUint32(address: number): Promise<number | null> {
     const buf = await this.readBytes(address, 4);
     return buf ? buf.readUInt32LE(0) : null;
+  }
+
+  async readInt32(address: number): Promise<number | null> {
+    const buf = await this.readBytes(address, 4);
+    return buf ? buf.readInt32LE(0) : null;
   }
 
   async readFloat32(address: number): Promise<number | null> {

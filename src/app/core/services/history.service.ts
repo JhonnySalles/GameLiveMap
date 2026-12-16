@@ -150,7 +150,8 @@ export class HistoryService {
         minY,
         maxY,
         width: maxX - minX,
-        height: maxY - minY
+        height: maxY - minY,
+        ...(rawWd.ySouthPositive === true ? { ySouthPositive: true } : {})
       };
     }
 

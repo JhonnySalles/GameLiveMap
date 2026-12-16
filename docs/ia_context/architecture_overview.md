@@ -51,7 +51,7 @@ O aplicativo segue uma arquitetura de **4 Contextos Isolados**:
   - `pcsx2-pine.adapter.ts`: implementa opcodes PINE (`0x00` Read8, `0x02` Read32, `0x08` Version, `0x0B` Title, `0x0C` ID, `0x0D` UUID, `0x0E` GameVersion).
   - `retroarch-udp.adapter.ts`: envia comandos `GET_STATUS` e `READ_CORE_MEMORY` via `dgram` UDP.
   - `memory-scanner.ts`: escaneamento progressivo assíncrono em blocos de memória PS2/Core com pausa cooperativa.
-- `electron/resolvers/` (`generic`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`):
+- `electron/resolvers/` (`generic`, `gta1-ps1`, `gta2-ps1`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`):
   - Consulte [docs/resolvers/README.md](../resolvers/README.md).
 
 ### 2. Camada Angular (`src/app/`)

@@ -54,9 +54,9 @@ As capturas abaixo demonstram o **GameLiveMap** rodando lado a lado com o **PCSX
   - **RetroArch (UDP, porta `55355`):** leitura de memória e verificação automática de `network_cmd_enable = "true"` no `retroarch.cfg`.
   - **Scanner de Janelas Abertas:** lista emuladores em execução no Windows para vínculo em um clique.
 - **Presets JSON Compartilháveis & Histórico Completo:**
-  - Presets embutidos validados para **Grand Theft Auto III (`SLUS-20062` • UUID `5e115fb6`)**, **Grand Theft Auto: Vice City (`SLUS-20552` v3.00 • UUID `248e6126`)**, **Grand Theft Auto: Liberty City Stories (`SLES-54135` v1.01 PAL)**, **Grand Theft Auto: Vice City Stories (`SLUS-21590` v1.00 NTSC-U)** e **Grand Theft Auto: San Andreas (`SLUS-20946` v1.03 • UUID `399a49ca`)**.
+  - Presets embutidos validados para **Grand Theft Auto PS1 (`SLUS-00106` • CRC `e415f405`)**, **Grand Theft Auto 2 PS1 (`SLUS-00789` • CRC `f816b39f`)**, **Grand Theft Auto III (`SLUS-20062` • UUID `5e115fb6`)**, **Grand Theft Auto: Vice City (`SLUS-20552` v3.00 • UUID `248e6126`)**, **Grand Theft Auto: Liberty City Stories (`SLES-54135` v1.01 PAL)**, **Grand Theft Auto: Vice City Stories (`SLUS-21590` v1.00 NTSC-U)** e **Grand Theft Auto: San Andreas (`SLUS-20946` v1.03 • UUID `399a49ca`)**.
   - Arraste e solte qualquer arquivo `.json` na janela do aplicativo para auto-vinculação por hash/ID, e salve perfis completos no **Histórico** (mapa, ponteiros/scanner, ícone, auto-scroll, calibração e alertas) independentemente do emulador conectado.
-- **Resolvers Modulares por Jogo:** arquitetura extensível (`generic`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`) com suporte a ponteiros multi-nível, redirecionamento automático dentro de veículos/RC, máquina de estados Rockstar Leeds, fallback `CSimpleTransform` e ângulo de direção.
+  - **Resolvers Modulares por Jogo:** arquitetura extensível (`generic`, `gta1-ps1`, `gta2-ps1`, `gta3-renderware`, `gtavc-renderware`, `gtalcs-renderware`, `gtavcs-renderware`, `gtasa-renderware`) com suporte a ponteiros multi-nível, redirecionamento automático dentro de veículos/RC, máquina de estados Rockstar Leeds, fallback `CSimpleTransform` e ângulo de direção.
 - **Scanner de Memória Progressivo Integrado:** busca em RAM por valores exatos, desconhecidos, alterados, inalterados, maiores ou menores, com pausa e retomada sem travar a interface (executado em `worker_threads`).
 - **Calibração Linear e WebMercator:** auto-ajuste pelas dimensões do mundo (`minX..maxX`, `minY..maxY`), calibração por 2 pontos, multiplicadores de escala (`÷2` / `×2`) e ajuste fino interativo por arraste direto do ícone no mapa (`ΔX` / `ΔY`).
 - **Alertas de Proximidade com Raio Visual:**
@@ -67,14 +67,16 @@ As capturas abaixo demonstram o **GameLiveMap** rodando lado a lado com o **PCSX
 
 ---
 
-## Jogos Grand Theft Auto Suportados (PS2)
+## Jogos Grand Theft Auto Suportados (PS1 / PS2)
 
-O **GameLiveMap** já inclui **presets JSON validados** e **resolvers especializados** para os 5 títulos da era 3D/Stories do **PlayStation 2 (PCSX2 / RetroArch)**. Ao clicar em **Vincular** no emulador, o aplicativo identifica automaticamente o **Game ID**, **UUID/CRC32** ou executável ELF carregado, aplica o ponteiro estático correto, os offsets de veículo/RC, o módulo resolver e as dimensões oficiais da grade `CRadar`.
+O **GameLiveMap** já inclui **presets JSON validados** e **resolvers especializados** para **GTA 1 / GTA 2 (PS1 / RetroArch)** e os 5 títulos da era 3D/Stories do **PlayStation 2 (PCSX2 / RetroArch)**. Ao clicar em **Vincular** no emulador, o aplicativo identifica automaticamente o **Game ID**, **UUID/CRC32** ou executável ELF carregado, aplica o endereço/ponteiro correto, o módulo resolver e as dimensões do mundo.
 
 ### Versões Aceitas, Ponteiros e Dimensões
 
 | Jogo | Game ID & Versão Aceita | Identificação / Hashes | Ponteiro Base (`m_pPed` / `RC`) | Offsets & Lógica do Resolver | Mundo (`CRadar`) & Mapas |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **GTA 1** ([análise](plans/gta%201.md) • [JSON](public/assets/game-presets/SLUS-00106.json)) | `SLUS-00106` (`NTSC-U` PS1) | CRC32 RA: `e415f405`<br>ELF: `SLUS_001.06`<br>RA MD5: `c39f4c56d4f9c6a1bdf746f5b2309ebf` | Direto: `0x0002C304` (cluster armadura `0x0002C438`) | **`gta1-ps1`**: `int32` pixels `/64` em `+0x0/+0x4/+0x8` (motor DMA Design); heading por Δposição se `offsetAngle` vazio | `256×256` blocos / cidade<br>[MapGenie Liberty](https://mapgenie.io/grand-theft-auto/maps/liberty-city-gangsta-bang) • [gtamap.io](https://gtamap.io/gta-1-map/) |
+| **GTA 2** ([análise](plans/gta%202.md) • [JSON](public/assets/game-presets/SLUS-00789.json)) | `SLUS-00789` (`NTSC-U` PS1) | CRC32 RA: `f816b39f`<br>ELF: `SLUS_007.89`<br>RA MD5: `1c6e91420548c340c596b481073f3cc1` | Direto: `0x00145A30` (cluster vida `0x00145A9A`) | **`gta2-ps1`**: `int32` ponto fixo `/16384` em `+0x0/+0x4/+0x8` (motor DMA Design, não RenderWare) | `256×256` blocos / distrito<br>[MapGenie Downtown](https://mapgenie.io/grand-theft-auto-2/maps/downtown-district) • [gtamap.io](https://gtamap.io/gta-2-map/) |
 | **GTA III** ([análise](plans/gta%203.md) • [JSON](public/assets/game-presets/SLUS-20062.json)) | `SLUS-20062` **v1.40** (`NTSC-U`) | UUID: `5e115fb6`<br>ELF: `SLUS_200.62`<br>RA MD5: `8c571e6195962b27d890d9b94a13f6bf` | Base: `0x00510380`<br>RC: `0x00510384` | **`gta3-renderware`**: matriz inline 1 nível (`+0x30/+0x34/+0x38`, fwd `+0x10/+0x14`), veículo byte `*(ped+0x358)!=0` → `*(ped+0x354)` | `8×8` (`-2000..+2000`, `4000×4000`)<br>[MapGenie](https://mapgenie.io/grand-theft-auto-3/maps/liberty-city) • [JeanRopke](https://jeanropke.github.io/GTAIIIMap/) |
 | **GTA: Vice City** ([análise](plans/gta%20vice%20city.md) • [JSON](public/assets/game-presets/SLUS-20552.json)) | `SLUS-20552` **v3.00** (`NTSC-U`) | UUID: `248e6126`<br>ELF: `SLUS_205.52`<br>RA MD5: `d1957288756ba9b96d3bc501f66981a4` | Base: `0x005D13C0`<br>RC: `0x005D13C4` | **`gtavc-renderware`**: matriz inline 1 nível (`+0x30/+0x34/+0x38`, fwd `+0x10/+0x14`), veículo byte `*(ped+0x3C0)!=0` → `*(ped+0x3BC)` | `8×8` (`-2000..+2000`, `4000×4000`)<br>[MapGenie](https://mapgenie.io/grand-theft-auto-vice-city/maps/vice-city) • [JeanRopke](https://jeanropke.github.io/GTAVCMap/) |
 | **GTA: Liberty City Stories** ([análise](plans/gta%20liberty%20city%20stories.md) • [JSON](public/assets/game-presets/SLES-54135.json)) | `SLES-54135` **v1.01** (`PAL-M5`) | ELF: `SLES_541.35`<br>ELF MD5: `20653ed509e5b8f10e33771732cd9024`<br>RA MD5: `557bd156232ce2589d133216e273e92a` | Base: `0x00409040`<br>RC: `0x00409044` | **`gtalcs-renderware`**: matriz inline 1 nível (`+0x30/+0x34/+0x38`, fwd `+0x10/+0x14`), veículo `uint32` `*(ped+0x538)!=0` → `*(ped+0x534)` | `8×8` (`-2000..+2000`, `4000×4000`)<br>[MapGenie (LC)](https://mapgenie.io/grand-theft-auto-3/maps/liberty-city) • [JeanRopke (LCS)](https://jeanropke.github.io/GTALCSMap/) |
@@ -85,7 +87,9 @@ O **GameLiveMap** já inclui **presets JSON validados** e **resolvers especializ
 
 - **Atenção à versão e revisão da ISO:** ponteiros estáticos na `.bss`/`.data` variam entre revisões e regiões de um mesmo título (ex.: revisões diferentes de GTA San Andreas além da **v1.03**, ou revisões anteriores do GTA III além da **v1.40**). Confira o **Game ID** e a **versão** exibidos no PCSX2 ao vincular; para outras revisões ou edições ainda não listadas, você pode usar o **Scanner de Memória** embutido, salvar o `.json` na pasta de presets e compartilhá-lo.
 - **Liberty City Stories (`SLES-54135`):** algumas imagens distribuídas com rótulo `[USA]` contêm internamente o `SYSTEM.CNF` da edição europeia `SLES_541.35` (`VER = 1.01`, `PAL-M5`). O preset embutido já casa diretamente com o executável `SLES-54135` validado em disassembly.
-- **Padrão de Rotação e Posição:** todos os 5 resolvers leem coordenadas `float32` (`X`, `Y`, `Z`) e calculam a direção do jogador diretamente da matriz de transformação (ou ângulo escalar no fallback `CSimpleTransform` do GTA San Andreas), permitindo alternar automaticamente entre caminhada, carros, motos, barcos, helicópteros e veículos remotos (RC).
+- **Padrão de Rotação e Posição (PS2):** os resolvers `*-renderware` leem coordenadas `float32` (`X`, `Y`, `Z`) e calculam a direção do jogador da matriz de transformação (ou ângulo escalar no fallback `CSimpleTransform` do GTA San Andreas), com redirecionamento a pé/veículo/RC.
+- **GTA 1 (PS1):** usa `int32` em pixels (`bloco = raw/64`) via resolver `gta1-ps1`; mapas MapGenie por capítulo (Liberty / San Andreas / Vice) — troque a URL ao mudar de cidade. Heading por Δposição enquanto `offsetAngle` estático não estiver fechado.
+- **GTA 2 (PS1):** usa `int32` em ponto fixo (`bloco = raw/16384`) via resolver `gta2-ps1`; três mapas MapGenie (Downtown / Residential / Industrial) — troque a URL ao mudar de distrito.
 - **Mapas para LCS e VCS no MapGenie:** o MapGenie não possui mapas dedicados separados para *Liberty City Stories* e *Vice City Stories*, por isso os presets utilizam respectivamente os mapas de **Liberty City (GTA III)** e **Vice City** para alinhamento geográfico no `mapgenie.io`, além dos mapas exclusivos do **JeanRopke** (`GTALCSMap` e `GTAVCSMap`) disponíveis em um clique nos atalhos recomendados.
 
 ---
@@ -157,11 +161,11 @@ GameLiveMap/
 ├── electron/                          # Processo principal Electron, System Tray, preload, WebContentsView e Worker
 │   ├── adapters/                      # Conexões PINE (PCSX2), UDP (RetroArch), Scanner e WS Broadcaster
 │   ├── logging/                       # Logger rotativo em disco (electron-log) + integração Sentry Main
-│   ├── resolvers/                     # Resolvers modulares por jogo (Generic, GTA III, VC, LCS, VCS, SA)
+│   ├── resolvers/                     # Resolvers modulares por jogo (Generic, GTA 1/2 PS1, GTA III, VC, LCS, VCS, SA)
 │   └── workers/                       # Thread dedicada de leitura contínua e scan de memória
 ├── public/assets/
 │   ├── app-icon.png / app-icon.ico    # Ícones oficiais da aplicação em runtime
-│   ├── game-presets/                  # Presets JSON padrão (SLUS-20062, SLUS-20552, SLES-54135, SLUS-21590, SLUS-20946)
+│   ├── game-presets/                  # Presets JSON padrão (SLUS-00106, SLUS-00789, SLUS-20062, SLUS-20552, SLES-54135, SLUS-21590, SLUS-20946)
 │   └── player-icons/                  # Ícones PNG selecionáveis do jogador
 ├── build/                             # Arte mestre (icon-source.jpg) e ícones multi-resolução do executável
 ├── imagens/                           # Capturas de tela do jogo e do GameLiveMap em execução

@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "id": "gta1-ps1-usa-slus00106",
+  "title": "Grand Theft Auto",
+  "gameId": "SLUS-00106",
+  "version": "1.0",
+  "platform": "PS1",
+  "emulator": "retroarch",
+  "hashes": {
+    "crc32": "e415f405",
+    "elfName": "SLUS_001.06",
+    "elfMd5": "74f8464fa89552a4f18283e477d20101",
+    "elfSha1": "24430d1a822c09fa3d57d61c39631671ef31c622",
+    "raMd5": "c39f4c56d4f9c6a1bdf746f5b2309ebf"
+  },
+  "memoryConfig": {
+    "resolverType": "gta1-ps1",
+    "addressHex": "0x0002C304",
+    "isPointer": false,
+    "matrixPointerOffset": "",
+    "offsetX": "0x0",
+    "offsetY": "0x4",
+    "offsetZ": "0x8",
+    "offsetAngle": "",
+    "offsetForwardX": "",
+    "offsetForwardY": "",
+    "dataType": "int32",
+    "pollIntervalMs": 80
+  },
+  "worldDimensions": {
+    "minX": 0,
+    "maxX": 256,
+    "minY": 0,
+    "maxY": 256,
+    "width": 256,
+    "height": 256,
+    "ySouthPositive": true,
+    "tileGrid": {
+      "cols": 1,
+      "rows": 1,
+      "tileSize": 256
+    },
+    "landmarks": [
+      {
+        "name": "Liberty City — Brad (início)",
+        "x": 108.4,
+        "y": 118.4,
+        "z": 4.7
+      }
+    ]
+  },
+  "defaultMapUrl": "https://mapgenie.io/grand-theft-auto/maps/liberty-city-gangsta-bang",
+  "recommendedMaps": [
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Liberty City (Gangsta Bang)",
+      "url": "https://mapgenie.io/grand-theft-auto/maps/liberty-city-gangsta-bang",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Liberty City (Heist Almighty)",
+      "url": "https://mapgenie.io/grand-theft-auto/maps/liberty-city-heist-almighty",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — San Andreas (Mandarin Mayhem)",
+      "url": "https://mapgenie.io/grand-theft-auto/maps/san-andreas-mandarin-mayhem",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — San Andreas (Tequila Slammer)",
+      "url": "https://mapgenie.io/grand-theft-auto/maps/san-andreas-tequila-slammer",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Vice City (Bent Cop Blues)",
+      "url": "https://mapgenie.io/grand-theft-auto/maps/vice-city-bent-cop-blues",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "mapgenie",
+      "name": "MapGenie — Vice City (Rasta Blasta)",
+      "url": "https://mapgenie.io/grand-theft-auto/maps/vice-city-rasta-blasta",
+      "autoFitToMapBounds": true
+    },
+    {
+      "provider": "other",
+      "name": "gtamap.io — GTA 1 Map (grade 256×256)",
+      "url": "https://gtamap.io/gta-1-map/",
+      "autoFitToMapBounds": false
+    }
+  ],
+  "notes": "Motor DMA Design (não RenderWare). Posição int32 em pixels (bloco = raw/64) em 0x0002C304 (X/Y/Z), cluster HUD perto da armadura Gameshark 0x0002C438. Y sul-positivo: worldDimensions.ySouthPositive=true (projectGameToMap espelha Y). Heading: Δposição (MOTION_EPS=1/64) com π−θ; offsetAngle vazio até scan estável. Grade ~0..256 por cidade. Validado RetroArch PCSX-ReARMed crc32=e415f405. London 1969 = disco/serial separado."
+}

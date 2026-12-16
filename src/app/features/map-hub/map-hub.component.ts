@@ -514,7 +514,10 @@ export class MapHubComponent implements OnDestroy {
       }));
     }
 
-    if (status.connected && status.memoryValid) {
+    // Match/apply even when the 0x0-style probe failed: connected + identity is enough.
+    const canMatchPreset =
+      status.connected && (status.memoryValid || Boolean(status.gameHash || status.gameId || status.gameTitle));
+    if (canMatchPreset) {
       await this.presetService.refreshPresets();
       const matched = this.presetService.findMatchingPreset({
         gameHash: status.gameHash,
@@ -522,40 +525,42 @@ export class MapHubComponent implements OnDestroy {
         gameTitle: status.gameTitle
       });
       if (matched) {
-        if (
-          this.calibrationOrigin === 'history' &&
-          this.isHistoryCompatibleWithPreset(p, matched)
-        ) {
-          this.selectedPresetId.set(p.presetId || matched.id);
-          this.activeProfile.update((curr) => ({
-            ...curr,
-            presetId: curr.presetId || matched.id,
-            gameId: status.gameId ?? curr.gameId ?? matched.gameId,
-            gameHash:
-              status.gameHash ??
-              curr.gameHash ??
-              matched.hashes.pcsx2Uuid ??
-              matched.hashes.crc32
-          }));
+        const keepCalibration =
+          this.calibrationOrigin === 'history' && this.isHistoryCompatibleWithPreset(p, matched);
+        this.applyGamePreset(matched, {
+          notifyUser: false,
+          keepCalibration
+        });
+        if (!status.memoryValid) {
           this.notify(
-            `Jogo identificado: ${matched.title} (${status.gameId || matched.gameId}${
+            `Jogo identificado: ${matched.title} (${matched.gameId}${
               status.gameHash ? ' • Hash ' + status.gameHash : ''
-            }) — escala e calibração do histórico mantidas!`
+            }) — ponteiro aplicado; leitura de memória ainda limitada (probe falhou).`
+          );
+        } else if (keepCalibration) {
+          this.notify(
+            `Jogo identificado: ${matched.title} (${matched.gameId}${
+              status.gameHash ? ' • Hash ' + status.gameHash : ''
+            }) — ponteiro aplicado; escala/calibração do histórico mantidas!`
           );
         } else {
-          this.applyGamePreset(matched, { notifyUser: false });
           this.notify(
-            `Jogo identificado: ${matched.title} (${status.gameId || matched.gameId}${
+            `Jogo identificado: ${matched.title} (${matched.gameId}${
               status.gameHash ? ' • Hash ' + status.gameHash : ''
             }) — ponteiro e dimensões aplicados!`
           );
         }
-      } else {
+        if (status.memoryValid) {
+          await this.bridge.startPolling(this.activeProfile().memoryConfig);
+        }
+      } else if (status.memoryValid) {
         this.notify(
           `Vínculo validado (${emu.toUpperCase()}${status.gameId ? ' • ' + status.gameId : ''}${
             status.gameHash ? ' • Hash ' + status.gameHash : ''
           }).`
         );
+      } else if (status.warning) {
+        this.notify(status.warning);
       }
     }
   }
@@ -856,8 +861,19 @@ export class MapHubComponent implements OnDestroy {
     preset: GamePresetManifest
   ): boolean {
     const normCode = (v?: string) => (v || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const hasIdentity = Boolean(
+      (profile.presetId && profile.presetId.trim()) ||
+        (profile.gameId && profile.gameId.trim()) ||
+        (profile.gameHash && profile.gameHash.trim())
+    );
+    if (!hasIdentity) {
+      return false;
+    }
     if (profile.presetId && profile.presetId === preset.id) {
       return true;
+    }
+    if (profile.presetId && profile.presetId !== preset.id) {
+      return false;
     }
     const pCode = normCode(profile.gameId);
     const mCode = normCode(preset.gameId);
@@ -879,10 +895,7 @@ export class MapHubComponent implements OnDestroy {
         return presetHashes.includes(pHash);
       }
     }
-    if (profile.presetId && profile.presetId !== preset.id) {
-      return false;
-    }
-    return true;
+    return false;
   }
 
   private buildHistorySnapshot(): GameProfile {
@@ -1117,9 +1130,11 @@ export class MapHubComponent implements OnDestroy {
 
   applyGamePreset(
     preset: GamePresetManifest,
-    opts?: { notifyUser?: boolean; openRecommendedUrl?: string }
+    opts?: { notifyUser?: boolean; openRecommendedUrl?: string; keepCalibration?: boolean }
   ): void {
-    this.calibrationOrigin = 'preset';
+    if (!opts?.keepCalibration) {
+      this.calibrationOrigin = 'preset';
+    }
     this.selectedPresetId.set(preset.id);
     const curr = this.activeProfile();
     const normalizeUrl = (u?: string) => (u || '').trim().replace(/\/+$/, '').toLowerCase();
@@ -1159,14 +1174,20 @@ export class MapHubComponent implements OnDestroy {
       minY: preset.worldDimensions.minY,
       maxY: preset.worldDimensions.maxY,
       width: preset.worldDimensions.maxX - preset.worldDimensions.minX,
-      height: preset.worldDimensions.maxY - preset.worldDimensions.minY
+      height: preset.worldDimensions.maxY - preset.worldDimensions.minY,
+      ...(preset.worldDimensions.ySouthPositive === true ? { ySouthPositive: true } : {})
     };
 
-    let nextCalibration = savedCal ? structuredClone(savedCal) : curr.calibration;
-    const autoFit = !savedCal;
+    let nextCalibration = opts?.keepCalibration
+      ? structuredClone(curr.calibration)
+      : savedCal
+        ? structuredClone(savedCal)
+        : curr.calibration;
+    const autoFit = opts?.keepCalibration ? false : !savedCal;
     const liveBounds = !urlChanged ? this.mapEngineInfo().mapBounds : undefined;
     const isUnanchoredPresetScale = Boolean(
-      savedCal &&
+      !opts?.keepCalibration &&
+        savedCal &&
         !savedCal.mapBounds &&
         savedCal.baseMapX === 0 &&
         savedCal.baseMapY === 0 &&
@@ -1174,40 +1195,49 @@ export class MapHubComponent implements OnDestroy {
         savedCal.adjustOffsetY === 0
     );
 
-    if (autoFit) {
-      this.pendingPresetCenterFromBounds = false;
-      if (liveBounds) {
-        const fitted = computeCalibrationFromBounds(world, liveBounds);
-        if (fitted) {
-          nextCalibration = fitted;
-        }
-      }
-    } else if (isUnanchoredPresetScale) {
-      if (liveBounds && !isPlaceholderGlobalMercatorBounds(liveBounds)) {
-        const fitted = computeCalibrationFromBounds(world, liveBounds);
-        if (fitted) {
-          nextCalibration = {
-            ...fitted,
-            scaleX: nextCalibration.scaleX,
-            scaleY: nextCalibration.scaleY,
-            projectionMode: nextCalibration.projectionMode ?? fitted.projectionMode
-          };
-        }
+    if (!opts?.keepCalibration) {
+      if (autoFit) {
         this.pendingPresetCenterFromBounds = false;
+        if (liveBounds) {
+          const fitted = computeCalibrationFromBounds(world, liveBounds);
+          if (fitted) {
+            nextCalibration = fitted;
+          }
+        }
+      } else if (isUnanchoredPresetScale) {
+        if (liveBounds && !isPlaceholderGlobalMercatorBounds(liveBounds)) {
+          const fitted = computeCalibrationFromBounds(world, liveBounds);
+          if (fitted) {
+            nextCalibration = {
+              ...fitted,
+              scaleX: nextCalibration.scaleX,
+              scaleY: nextCalibration.scaleY,
+              projectionMode: nextCalibration.projectionMode ?? fitted.projectionMode
+            };
+          }
+          this.pendingPresetCenterFromBounds = false;
+        } else {
+          this.pendingPresetCenterFromBounds = true;
+        }
       } else {
-        this.pendingPresetCenterFromBounds = true;
+        this.pendingPresetCenterFromBounds = false;
       }
-    } else {
-      this.pendingPresetCenterFromBounds = false;
     }
 
     const nextMemory = structuredClone(preset.memoryConfig);
+    const nextEmulator: EmulatorType =
+      preset.emulator === 'pcsx2' || preset.emulator === 'retroarch'
+        ? preset.emulator
+        : (curr.emulator ?? 'pcsx2');
+    const nextPort = nextEmulator === 'retroarch' ? 55355 : nextEmulator === 'pcsx2' ? 28011 : (curr.port ?? 0);
     this.activeProfile.update((p) => ({
       ...p,
       title: preset.title,
       gameId: preset.gameId || p.gameId,
       gameHash: preset.hashes.pcsx2Uuid || preset.hashes.crc32 || p.gameHash,
       presetId: preset.id,
+      emulator: nextEmulator,
+      port: nextEmulator !== p.emulator ? nextPort : p.port,
       mapUrl: nextUrl,
       provider: providerKey === 'mapgenie' ? 'MapGenie' : providerKey === 'jeanropke' ? 'JeanRopke' : p.provider,
       memoryConfig: nextMemory,

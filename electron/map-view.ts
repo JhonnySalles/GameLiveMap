@@ -1705,7 +1705,7 @@ const PAGE_BRIDGE_SCRIPT = `
       }
     } catch (_) {}
     try {
-      // JeanRopke moderno: `map` lexical / window.map é o HTMLElement #map — não é a API
+      // JeanRopke moderno: binding lexical "map"; window.map costuma ser o HTMLElement #map (nao a API)
       if (typeof map !== 'undefined' && map && !isDomNode(map)) {
         if (isLeafletMap(map)) { leafletMap = map; return { engine: 'leaflet', map: leafletMap }; }
         if (isMapboxMap(map)) { mapboxMap = map; return { engine: 'mapbox', map: mapboxMap }; }
@@ -1781,7 +1781,7 @@ const PAGE_BRIDGE_SCRIPT = `
 
     let visualHtml = '';
     if (currentIconDataUrl) {
-      const rotCss = typeof angle === 'number' && !currentAnchorBottom
+      const rotCss = typeof angle === 'number'
         ? 'transform:rotate(' + ((angle * 180) / Math.PI) + 'deg);'
         : '';
       visualHtml =
@@ -1817,7 +1817,7 @@ const PAGE_BRIDGE_SCRIPT = `
       if (currentIconDataUrl && img.getAttribute('src') !== currentIconDataUrl) {
         img.src = currentIconDataUrl;
       }
-      if (typeof angle === 'number' && !currentAnchorBottom) {
+      if (typeof angle === 'number') {
         img.style.transform = 'rotate(' + ((angle * 180) / Math.PI) + 'deg)';
       } else {
         img.style.transform = '';
@@ -1941,7 +1941,7 @@ const PAGE_BRIDGE_SCRIPT = `
       leafletCustomImg.src = currentIconDataUrl;
     }
     if (leafletCustomImg) {
-      if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+      if (typeof pos.angle === 'number') {
         leafletCustomImg.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
       } else {
         leafletCustomImg.style.transform = '';
@@ -1996,7 +1996,7 @@ const PAGE_BRIDGE_SCRIPT = `
         }
       }
       if (mapboxImgEl) {
-        if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+        if (typeof pos.angle === 'number') {
           mapboxImgEl.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
         } else {
           mapboxImgEl.style.transform = '';
@@ -2076,7 +2076,7 @@ const PAGE_BRIDGE_SCRIPT = `
       mapboxCustomImg.src = currentIconDataUrl;
     }
     if (mapboxCustomImg) {
-      if (typeof pos.angle === 'number' && !currentAnchorBottom) {
+      if (typeof pos.angle === 'number') {
         mapboxCustomImg.style.transform = 'rotate(' + ((pos.angle * 180) / Math.PI) + 'deg)';
       } else {
         mapboxCustomImg.style.transform = '';
