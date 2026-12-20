@@ -2,6 +2,13 @@
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
+set "NO_LOGCAT="
+set "LOGCAT_ONLY="
+for %%A in (%*) do (
+  if /i "%%~A"=="--no-logcat" set "NO_LOGCAT=1"
+  if /i "%%~A"=="--logcat-only" set "LOGCAT_ONLY=1"
+)
+
 if not defined ANDROID_HOME (
   if defined ANDROID_SDK_ROOT (
     set "ANDROID_HOME=%ANDROID_SDK_ROOT%"
@@ -23,6 +30,8 @@ for /f "delims=" %%A in ('where emulator 2^>nul') do if not defined EMULATOR_EXE
 if not defined EMULATOR_EXE if defined ANDROID_HOME if exist "%ANDROID_HOME%\emulator\emulator.exe" set "EMULATOR_EXE=%ANDROID_HOME%\emulator\emulator.exe"
 if not defined EMULATOR_EXE if defined ANDROID_SDK_ROOT if exist "%ANDROID_SDK_ROOT%\emulator\emulator.exe" set "EMULATOR_EXE=%ANDROID_SDK_ROOT%\emulator\emulator.exe"
 if not defined EMULATOR_EXE if exist "%LOCALAPPDATA%\Android\Sdk\emulator\emulator.exe" set "EMULATOR_EXE=%LOCALAPPDATA%\Android\Sdk\emulator\emulator.exe"
+
+if defined LOGCAT_ONLY goto attach_console
 
 echo ==========================================
 echo [1/3] Compilando Web, sincronizando Capacitor e gerando APK...
@@ -104,6 +113,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
+"!ADB_EXE!" logcat -c >nul 2>&1
 "!ADB_EXE!" shell am start -n com.gamelivemap.app/.MainActivity
 if errorlevel 1 (
   echo [ERRO] APK instalado, mas falhou ao iniciar a MainActivity.
@@ -111,6 +121,44 @@ if errorlevel 1 (
   exit /b 1
 )
 
+if defined NO_LOGCAT (
+  echo GameLiveMap Android iniciado com sucesso!
+  exit /b 0
+)
+
+:attach_console
+if not defined ADB_EXE (
+  echo [ERRO] "adb.exe" nao encontrado para exibir o console do Android.
+  pause
+  exit /b 1
+)
+
+set "APP_PID="
+set /a PID_TRIES=0
+:wait_pid
+for /f "usebackq delims=" %%P in (`""!ADB_EXE!" shell pidof -s com.gamelivemap.app" 2^>nul`) do set "APP_PID=%%P"
+if defined APP_PID goto start_logcat
+set /a PID_TRIES+=1
+if !PID_TRIES! GEQ 10 goto fallback_logcat
+timeout /t 1 /nobreak >nul
+goto wait_pid
+
+:start_logcat
 echo.
-echo GameLiveMap Android iniciado com sucesso!
+echo ==========================================
+echo Console ao vivo do GameLiveMap Android (PID !APP_PID!)
+echo Pressione Ctrl+C para encerrar o console de logs.
+echo ==========================================
+"!ADB_EXE!" logcat -v time --pid=!APP_PID!
+goto end_logcat
+
+:fallback_logcat
+echo.
+echo ==========================================
+echo Console ao vivo do GameLiveMap Android (Capacitor / WebView)
+echo Pressione Ctrl+C para encerrar o console de logs.
+echo ==========================================
+"!ADB_EXE!" logcat -v time Capacitor:V Capacitor/Console:V chromium:V AndroidRuntime:E *:S
+
+:end_logcat
 pause

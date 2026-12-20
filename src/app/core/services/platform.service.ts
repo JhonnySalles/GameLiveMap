@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LogLevel } from '../config/runtime-env.model';
 import { GameProfile } from '../models/game-profile.model';
 import { GamePresetManifest } from '../models/game-preset.model';
@@ -165,6 +165,19 @@ declare global {
   }
 }
 
+export interface AndroidMapWebViewPlugin {
+  loadUrl(options: { url: string; topInsetPx?: number }): Promise<void>;
+  setVisible(options: { visible: boolean; topInsetPx?: number }): Promise<void>;
+  setTopInset(options: { topInsetPx: number }): Promise<void>;
+  setOverlayState(options: { overlayOpen: boolean }): Promise<void>;
+  addListener(
+    eventName: 'urlChanged',
+    listenerFunc: (data: { url: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+const AndroidMapWebView = registerPlugin<AndroidMapWebViewPlugin>('MapWebView');
+
 @Injectable({ providedIn: 'root' })
 export class PlatformService {
   private readonly logger = inject(LoggerService);
@@ -204,12 +217,71 @@ export class PlatformService {
     return this.platform() === 'desktop-electron';
   }
 
-  async openMapUrl(url: string): Promise<void> {
+  get isMobileAndroid(): boolean {
+    return this.platform() === 'mobile-android';
+  }
+
+  async openMapUrl(url: string, topInsetPx?: number): Promise<void> {
     if (typeof window !== 'undefined' && window.gameLiveMapDesktop) {
       await window.gameLiveMapDesktop.loadMapView(url);
       return;
     }
+    if (this.isMobileAndroid) {
+      try {
+        await AndroidMapWebView.loadUrl({ url, topInsetPx });
+        return;
+      } catch (err) {
+        this.logger.warn('PlatformService', 'Falha ao abrir URL no MapWebView nativo Android', {
+          url,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
     window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  async setAndroidMapVisible(visible: boolean, topInsetPx?: number): Promise<void> {
+    if (!this.isMobileAndroid) {
+      return;
+    }
+    try {
+      await AndroidMapWebView.setVisible({ visible, topInsetPx });
+    } catch {
+      // Ignora em ambiente sem bridge nativo
+    }
+  }
+
+  async setAndroidOverlayState(overlayOpen: boolean): Promise<void> {
+    if (!this.isMobileAndroid) {
+      return;
+    }
+    try {
+      await AndroidMapWebView.setOverlayState({ overlayOpen });
+    } catch {
+      // Ignora em ambiente sem bridge nativo
+    }
+  }
+
+  async setAndroidTopInset(topInsetPx: number): Promise<void> {
+    if (!this.isMobileAndroid) {
+      return;
+    }
+    try {
+      await AndroidMapWebView.setTopInset({ topInsetPx });
+    } catch {
+      // Ignora em ambiente sem bridge nativo
+    }
+  }
+
+  onAndroidMapUrlChanged(cb: (url: string) => void): void {
+    if (!this.isMobileAndroid) {
+      return;
+    }
+    void AndroidMapWebView.addListener('urlChanged', (data) => {
+      if (data?.url) {
+        cb(data.url);
+      }
+    }).catch(() => undefined);
   }
 }
 

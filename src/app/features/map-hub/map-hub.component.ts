@@ -72,6 +72,16 @@ export class MapHubComponent implements OnDestroy {
   readonly history = this.historyService.profiles;
   readonly platform = this.platformService.platform;
   readonly isDesktop = this.platformService.isDesktop;
+  readonly isMobileAndroid = this.platformService.isMobileAndroid;
+
+  readonly mobileDrawerDragX = signal<number>(0);
+  readonly mobileDrawerDragging = signal<boolean>(false);
+  private mobileDrawerTouchStartX: number | null = null;
+  private mobileDrawerTouchStartY: number | null = null;
+  private mobileDrawerSwipeActive = false;
+  private androidBackListener: ((event: Event) => void) | null = null;
+  private androidPopStateListener: (() => void) | null = null;
+  private mobileHistoryStateActive = false;
 
   readonly activeProfile = signal<GameProfile>(createInitialProfile());
   readonly mapLoaded = signal<boolean>(false);
@@ -254,10 +264,42 @@ export class MapHubComponent implements OnDestroy {
         void this.loadMap();
       });
     }
+
+    if (this.isMobileAndroid && typeof window !== 'undefined') {
+      this.platformService.onAndroidMapUrlChanged((url) => {
+        this.activeProfile.update((p) => ({ ...p, mapUrl: url }));
+      });
+
+      this.androidBackListener = () => {
+        this.handleAndroidBackNavigation();
+      };
+      window.addEventListener('glm:android-back', this.androidBackListener);
+
+      this.androidPopStateListener = () => {
+        if (this.helpOpen()) {
+          this.mobileHistoryStateActive = false;
+          this.closeHelp();
+          return;
+        }
+        if (this.drawerOpen()) {
+          this.mobileHistoryStateActive = false;
+          this.closeMobileDrawer(false);
+        }
+      };
+      window.addEventListener('popstate', this.androidPopStateListener);
+    }
   }
 
   ngOnDestroy(): void {
     this.stopCarouselTimer();
+    if (this.androidBackListener && typeof window !== 'undefined') {
+      window.removeEventListener('glm:android-back', this.androidBackListener);
+      this.androidBackListener = null;
+    }
+    if (this.androidPopStateListener && typeof window !== 'undefined') {
+      window.removeEventListener('popstate', this.androidPopStateListener);
+      this.androidPopStateListener = null;
+    }
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -274,11 +316,143 @@ export class MapHubComponent implements OnDestroy {
 
   toggleDrawer(): void {
     const next = !this.drawerOpen();
+    if (!next && this.isMobileAndroid) {
+      this.closeMobileDrawer();
+      return;
+    }
     this.drawerOpen.set(next);
     if (!next) {
       this.historyTabOpen.set(false);
     }
     this.syncDrawerWidth();
+    if (this.isMobileAndroid && next) {
+      this.pushMobileHistoryGuard();
+      void this.platformService.setAndroidOverlayState(true);
+    }
+  }
+
+  closeMobileDrawer(popHistory = true): void {
+    if (!this.drawerOpen()) {
+      return;
+    }
+    this.drawerOpen.set(false);
+    this.historyTabOpen.set(false);
+    this.mobileDrawerDragX.set(0);
+    this.mobileDrawerDragging.set(false);
+    this.syncDrawerWidth();
+    if (this.isMobileAndroid) {
+      void this.platformService.setAndroidOverlayState(this.helpOpen());
+      if (popHistory && this.mobileHistoryStateActive && typeof history !== 'undefined') {
+        this.mobileHistoryStateActive = false;
+        history.back();
+      } else {
+        this.mobileHistoryStateActive = false;
+      }
+    }
+  }
+
+  private pushMobileHistoryGuard(): void {
+    if (!this.isMobileAndroid || typeof history === 'undefined' || this.mobileHistoryStateActive) {
+      return;
+    }
+    try {
+      history.pushState({ glmMobileOverlay: true }, '');
+      this.mobileHistoryStateActive = true;
+    } catch {
+      this.mobileHistoryStateActive = false;
+    }
+  }
+
+  private handleAndroidBackNavigation(): void {
+    if (this.helpOpen()) {
+      this.closeHelp();
+      return;
+    }
+    if (this.drawerOpen()) {
+      this.closeMobileDrawer();
+      return;
+    }
+    if (this.mapLoaded()) {
+      this.returnToHome();
+    }
+  }
+
+  onMobileDrawerTouchStart(event: TouchEvent): void {
+    if (!this.isMobileAndroid || event.touches.length !== 1) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('input, select, textarea, button, .radius-slider')) {
+      return;
+    }
+    this.mobileDrawerTouchStartX = event.touches[0].clientX;
+    this.mobileDrawerTouchStartY = event.touches[0].clientY;
+    this.mobileDrawerSwipeActive = false;
+  }
+
+  onMobileDrawerTouchMove(event: TouchEvent): void {
+    if (!this.isMobileAndroid || this.mobileDrawerTouchStartX === null || this.mobileDrawerTouchStartY === null) {
+      return;
+    }
+    const touch = event.touches[0];
+    const deltaX = touch.clientX - this.mobileDrawerTouchStartX;
+    const deltaY = touch.clientY - this.mobileDrawerTouchStartY;
+
+    if (!this.mobileDrawerSwipeActive) {
+      if (Math.abs(deltaY) > 16 && Math.abs(deltaY) >= Math.abs(deltaX)) {
+        this.mobileDrawerTouchStartX = null;
+        this.mobileDrawerTouchStartY = null;
+        return;
+      }
+      if (deltaX > 22 && deltaX > Math.abs(deltaY) * 1.35) {
+        this.mobileDrawerSwipeActive = true;
+        this.mobileDrawerDragging.set(true);
+      } else {
+        return;
+      }
+    }
+
+    if (this.mobileDrawerSwipeActive) {
+      this.mobileDrawerDragX.set(Math.max(0, deltaX));
+    }
+  }
+
+  onMobileDrawerTouchEnd(_event: TouchEvent): void {
+    if (!this.isMobileAndroid) {
+      return;
+    }
+    const draggedX = this.mobileDrawerDragX();
+    const shouldClose = this.mobileDrawerSwipeActive && draggedX > 95;
+    this.mobileDrawerTouchStartX = null;
+    this.mobileDrawerTouchStartY = null;
+    this.mobileDrawerSwipeActive = false;
+    this.mobileDrawerDragging.set(false);
+    if (shouldClose) {
+      this.closeMobileDrawer();
+    } else {
+      this.mobileDrawerDragX.set(0);
+    }
+  }
+
+  onMobileDrawerTouchCancel(): void {
+    this.mobileDrawerTouchStartX = null;
+    this.mobileDrawerTouchStartY = null;
+    this.mobileDrawerSwipeActive = false;
+    this.mobileDrawerDragging.set(false);
+    this.mobileDrawerDragX.set(0);
+  }
+
+  private measureTopBarInsetPx(): number {
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return 0;
+    }
+    const topBar = document.querySelector('.top-bar') as HTMLElement | null;
+    if (!topBar) {
+      return 0;
+    }
+    const rect = topBar.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    return Math.max(0, Math.round(rect.bottom * dpr));
   }
 
   setHistoryTabOpen(open: boolean): void {
@@ -330,6 +504,9 @@ export class MapHubComponent implements OnDestroy {
     if (window.gameLiveMapDesktop?.setMapVisible) {
       void window.gameLiveMapDesktop.setMapVisible(false);
     }
+    if (this.isMobileAndroid) {
+      void this.platformService.setAndroidOverlayState(true);
+    }
   }
 
   openSaveConverter(): void {
@@ -344,6 +521,9 @@ export class MapHubComponent implements OnDestroy {
     this.helpOpen.set(false);
     if (window.gameLiveMapDesktop?.setMapVisible) {
       void window.gameLiveMapDesktop.setMapVisible(true);
+    }
+    if (this.isMobileAndroid) {
+      void this.platformService.setAndroidOverlayState(this.drawerOpen());
     }
   }
 
@@ -427,6 +607,14 @@ export class MapHubComponent implements OnDestroy {
       void window.gameLiveMapDesktop.setMapVisible(true);
     }
     this.notify(`Carregando mapa: ${url}`);
+    if (this.isMobileAndroid) {
+      if (this.drawerOpen()) {
+        this.closeMobileDrawer();
+      }
+      const topInsetPx = this.measureTopBarInsetPx();
+      await this.platformService.openMapUrl(url, topInsetPx);
+      return;
+    }
     await this.platformService.openMapUrl(url);
   }
 
@@ -434,6 +622,9 @@ export class MapHubComponent implements OnDestroy {
     this.mapLoaded.set(false);
     if (window.gameLiveMapDesktop?.setMapVisible) {
       void window.gameLiveMapDesktop.setMapVisible(false);
+    }
+    if (this.isMobileAndroid) {
+      void this.platformService.setAndroidMapVisible(false);
     }
   }
 

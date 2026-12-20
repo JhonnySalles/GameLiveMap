@@ -1,5 +1,6 @@
 <div
   class="app-shell"
+  [class.mobile-android]="isMobileAndroid"
   (dragover)="onWindowDragOver($event)"
   (dragleave)="onWindowDragLeave($event)"
   (drop)="onWindowDrop($event)"
@@ -47,20 +48,22 @@
         </span>
       }
 
-      @if (isDesktop && mapLoaded()) {
+      @if ((isDesktop || isMobileAndroid) && mapLoaded()) {
         <button type="button" class="btn-secondary" (click)="returnToHome()">
           Início
         </button>
       }
 
-      <button
-        type="button"
-        class="btn-secondary"
-        title="Importar e converter save PS2 (GTA San Andreas) para PC / JeanRopke"
-        (click)="openSaveConverter()"
-      >
-        Converter Save PS2
-      </button>
+      @if (!isMobileAndroid) {
+        <button
+          type="button"
+          class="btn-secondary"
+          title="Importar e converter save PS2 (GTA San Andreas) para PC / JeanRopke"
+          (click)="openSaveConverter()"
+        >
+          Converter Save PS2
+        </button>
+      }
 
       <button type="button" class="btn-secondary" (click)="centerOnPlayer()">
         Localizar Jogador
@@ -101,9 +104,9 @@
     </div>
   </header>
 
-  <!-- Área central do Mapa (no Electron a WebContentsView preenche esta área) -->
+  <!-- Área central do Mapa (no Electron e Android a WebView nativa preenche esta área) -->
   <main class="map-viewport" [class.drawer-open]="drawerOpen()">
-    @if (!isDesktop || !mapLoaded()) {
+    @if ((!isDesktop && !isMobileAndroid) || !mapLoaded()) {
       <div class="home-screen">
         <!-- Topo com label de título e ações rápidas -->
         <header class="home-header">
@@ -124,7 +127,7 @@
               </button>
             }
             <button type="button" class="btn-primary" (click)="loadMap()">
-              {{ isDesktop ? 'Carregar Mapa Atual' : 'Abrir Mapa no Navegador' }}
+              {{ isDesktop || isMobileAndroid ? 'Carregar Mapa Atual' : 'Abrir Mapa no Navegador' }}
             </button>
             <button type="button" class="btn-secondary" (click)="toggleDrawer()">
               {{ drawerOpen() ? 'Ocultar Painel' : 'Abrir Configurações' }}
@@ -248,9 +251,30 @@
     }
   </main>
 
-  <!-- Aba lateral retrátil direita (itens 1.2 a 1.7) -->
+  <!-- Aba lateral retrátil direita (no Android abre como tela sobreposta com botão Fechar e gesto arrastar) -->
   @if (drawerOpen()) {
-    <aside class="drawer">
+    <aside
+      class="drawer"
+      [class.mobile-dragging]="mobileDrawerDragging()"
+      [style.transform]="mobileDrawerDragX() > 0 ? 'translateX(' + mobileDrawerDragX() + 'px)' : null"
+      (touchstart)="onMobileDrawerTouchStart($event)"
+      (touchmove)="onMobileDrawerTouchMove($event)"
+      (touchend)="onMobileDrawerTouchEnd($event)"
+      (touchcancel)="onMobileDrawerTouchCancel()"
+    >
+      @if (isMobileAndroid) {
+        <div class="mobile-drawer-header">
+          <div class="mobile-drawer-title">
+            <strong>Configurações</strong>
+            <span class="hint">Arraste para a direita ou toque em Fechar</span>
+          </div>
+          <button type="button" class="btn-secondary mobile-drawer-close" (click)="closeMobileDrawer()">
+            Fechar ×
+          </button>
+        </div>
+      }
+
+      <div class="drawer-cards">
       <!-- Site do Mapa & Título + Histórico embutido no mesmo card -->
       <section
         class="card card-map-source"
@@ -1052,6 +1076,7 @@
           </div>
         }
       </section>
+      </div>
     </aside>
   }
 
