@@ -1,4 +1,8 @@
-import { PS2_MC_MAGIC } from './save-converter.types';
+import {
+  GTASA_SAVE_FOLDERS,
+  GtasaRegion,
+  PS2_MC_MAGIC
+} from './save-converter.types';
 
 const PS2_ECC_BYTES = 16;
 const PS2_DIR_ENTRY_SIZE = 512;
@@ -298,4 +302,70 @@ export function scanPs2MemoryCard(rawBuffer: Buffer): Ps2GenericCardScan {
   }
 
   return { header, folders };
+}
+
+export interface Ps2ExtractedSaveFile {
+  id: string;
+  slot: number;
+  folderName: string;
+  region: GtasaRegion;
+  originalName: string;
+  targetFileName: string;
+  sizeBytes: number;
+  data: Buffer;
+}
+
+export interface Ps2MemoryCardParseResult {
+  header: Ps2MemoryCardHeader;
+  saves: Ps2ExtractedSaveFile[];
+}
+
+function detectGtasaRegion(folderName: string): GtasaRegion | null {
+  const upper = folderName.toUpperCase();
+  for (const candidate of GTASA_SAVE_FOLDERS) {
+    if (upper.startsWith(candidate.prefix)) {
+      return candidate.region;
+    }
+  }
+  return null;
+}
+
+/**
+ * Wrapper de compatibilidade para extração de saves GTA San Andreas (.b)
+ * sobre o parser genérico scanPs2MemoryCard.
+ */
+export function parsePs2MemoryCard(rawBuffer: Buffer): Ps2MemoryCardParseResult {
+  const scan = scanPs2MemoryCard(rawBuffer);
+  const saves: Ps2ExtractedSaveFile[] = [];
+
+  for (const folder of scan.folders) {
+    const region = detectGtasaRegion(folder.name);
+    if (!region) {
+      continue;
+    }
+    for (const file of folder.files) {
+      if (isPs2SystemAssetFile(file.fileName)) {
+        continue;
+      }
+      const slotMatch = /^([1-8]).*\.b$/i.exec(file.fileName);
+      if (!slotMatch) {
+        continue;
+      }
+      const slot = Number(slotMatch[1]);
+      saves.push({
+        id: `${folder.name}::${file.fileName}`,
+        slot,
+        folderName: folder.name,
+        region,
+        originalName: file.fileName,
+        targetFileName: `GTASAsf${slot}.b`,
+        sizeBytes: file.sizeBytes,
+        data: file.data
+      });
+    }
+  }
+
+  saves.sort((a, b) => a.folderName.localeCompare(b.folderName) || a.slot - b.slot);
+
+  return { header: scan.header, saves };
 }
