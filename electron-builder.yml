@@ -7,6 +7,8 @@ files:
   - dist/gamelivemap/browser/**/*
   - offsets/**/*
   - package.json
+  - "!electron-dist/**/*.spec.*"
+  - "!**/*.map"
   - "!node_modules/@angular/**/*"
   - "!node_modules/@capacitor/**/*"
   - "!node_modules/@sentry/angular/**/*"
@@ -26,7 +28,22 @@ win:
     - target: portable
       arch:
         - x64
+    - target: nsis
+      arch:
+        - x64
   signExecutable: false
 portable:
   artifactName: "${productName}-${version}-portable.${ext}"
+nsis:
+  artifactName: "${productName}-${version}-setup.${ext}"
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "GameLiveMap"
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  uninstallDisplayName: "GameLiveMap"
 
