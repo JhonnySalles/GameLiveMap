@@ -1,0 +1,228 @@
+<div
+  class="converter-shell"
+  (dragover)="onDragOver($event)"
+  (dragleave)="onDragLeave($event)"
+  (drop)="onDrop($event)"
+>
+  <header class="converter-header">
+    <div>
+      <span class="converter-badge">GTA San Andreas • PS2 → PC v1.0</span>
+      <h1>Conversor de Save para JeanRopke (GTASAMap)</h1>
+      <p class="subtitle">
+        Importe uma imagem de Memory Card (<code>.ps2</code>) ou um save extraído (<code>.b</code>).
+        A versão convertida será gerada diretamente na <strong>mesma pasta</strong> do arquivo original.
+      </p>
+    </div>
+    <button type="button" class="btn-chip" (click)="openGtaSaMap()">
+      Abrir GTASAMap (JeanRopke)
+    </button>
+  </header>
+
+  @if (!isDesktopSupported) {
+    <section class="panel alert-panel">
+      <strong>Modo Web detectado:</strong> para ler e gravar automaticamente o arquivo
+      <code>GTASAsfX.b</code> na mesma pasta do save original, abra esta janela a partir do
+      aplicativo Windows (<code>.exe</code>).
+    </section>
+  }
+
+  <section
+    class="panel dropzone"
+    [class.dragging]="isDragging()"
+    (click)="selectFile()"
+  >
+    <div class="dropzone-content">
+      <strong>
+        @if (loading()) {
+          Analisando arquivo de save...
+        } @else {
+          Clique para selecionar ou arraste um arquivo .ps2 / .b aqui
+        }
+      </strong>
+      <span class="hint">
+        Suporta Memory Card PS2 (8 MB com ou sem ECC) e saves avulsos <code>.b</code> (202.752 bytes).
+      </span>
+      <button
+        type="button"
+        class="btn-primary"
+        [disabled]="!isDesktopSupported || loading()"
+        (click)="$event.stopPropagation(); selectFile()"
+      >
+        Selecionar Arquivo (.ps2 / .b)
+      </button>
+    </div>
+  </section>
+
+  @if (errorMessage()) {
+    <section class="panel error-panel" role="alert">
+      <strong>Atenção:</strong> {{ errorMessage() }}
+    </section>
+  }
+
+  @if (inspection(); as info) {
+    @if (info.ok) {
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Arquivo Carregado</h2>
+            <p class="path-line"><strong>Origem:</strong> <code>{{ info.sourcePath }}</code></p>
+            <p class="path-line">
+              <strong>Pasta de saída (mesmo caminho):</strong> <code>{{ info.sourceDir }}</code>
+            </p>
+          </div>
+          @if (info.memoryCardInfo; as mc) {
+            <div class="mc-meta">
+              <span class="meta-pill">{{ mc.hasEcc ? 'Com ECC (528 B/pág)' : 'Sem ECC (512 B/pág)' }}</span>
+              <span class="meta-pill">{{ formatBytes(mc.fileSizeBytes) }}</span>
+              <span class="meta-pill">{{ info.slots.length }} save(s)</span>
+            </div>
+          }
+        </div>
+
+        @if (info.slots.length > 0) {
+          <div class="slots-toolbar">
+            <span class="hint">
+              {{ selectedCount() }} de {{ convertibleCount() }} save(s) compatível(is) selecionado(s)
+            </span>
+            @if (info.sourceKind === 'ps2-mc' && convertibleCount() > 1) {
+              <div class="row">
+                <button type="button" class="btn-chip" (click)="selectAllConvertible()">
+                  Selecionar Compatíveis
+                </button>
+                <button type="button" class="btn-secondary" (click)="clearSelection()">
+                  Limpar
+                </button>
+              </div>
+            }
+          </div>
+
+          <div class="slots-list">
+            @for (slot of info.slots; track slot.id) {
+              <label
+                class="slot-card"
+                [class.disabled]="!slot.canConvert"
+                [class.selected]="isSlotSelected(slot.id)"
+              >
+                <input
+                  type="checkbox"
+                  [checked]="isSlotSelected(slot.id)"
+                  [disabled]="!slot.canConvert"
+                  (change)="toggleSlotSelection(slot)"
+                />
+                <div class="slot-info">
+                  <div class="slot-title-row">
+                    <strong>{{ slot.originalName }}</strong>
+                    <span class="status-badge" [class]="getStatusBadgeClass(slot.status)">
+                      {{ getStatusBadgeLabel(slot.status) }}
+                    </span>
+                    <span class="meta-pill">→ {{ info.sourceKind === 'standalone-b' ? 'GTASAsf' + standaloneSlotOverride() + '.b' : slot.targetFileName }}</span>
+                  </div>
+                  <div class="slot-meta-row">
+                    <span>{{ slot.folderName }}</span>
+                    <span>•</span>
+                    <span>{{ formatBytes(slot.sizeBytes) }}</span>
+                    <span>•</span>
+                    <span>Version ID: <code>{{ slot.versionIdHex }}</code></span>
+                  </div>
+                  <span class="slot-message">{{ slot.statusMessage }}</span>
+                  @if (slot.targetExists || slot.sameAsSource) {
+                    <span class="conflict-hint">
+                      @if (overwriteExisting()) {
+                        Arquivo de destino já existe e será sobrescrito.
+                      } @else {
+                        Destino já existe — será salvo com sufixo (<code>_pc.b</code>) para proteger o original.
+                      }
+                    </span>
+                  }
+                </div>
+              </label>
+            }
+          </div>
+
+          @if (info.sourceKind === 'standalone-b') {
+            <div class="standalone-options">
+              <label for="slot-select">Número do slot de destino:</label>
+              <select
+                id="slot-select"
+                [ngModel]="standaloneSlotOverride()"
+                (ngModelChange)="updateStandaloneSlot($event)"
+              >
+                @for (n of slotNumbers; track n) {
+                  <option [ngValue]="n">Slot {{ n }} (GTASAsf{{ n }}.b)</option>
+                }
+              </select>
+            </div>
+          }
+
+          <div class="actions-bar">
+            <label class="checkbox-inline">
+              <input
+                type="checkbox"
+                [ngModel]="overwriteExisting()"
+                (ngModelChange)="overwriteExisting.set($event)"
+              />
+              <span>Sobrescrever arquivo existente se já houver na pasta</span>
+            </label>
+
+            <button
+              type="button"
+              class="btn-primary convert-btn"
+              [disabled]="converting() || selectedCount() === 0"
+              (click)="convertSelected()"
+            >
+              @if (converting()) {
+                Convertendo...
+              } @else {
+                Converter e Salvar na Mesma Pasta ({{ selectedCount() }})
+              }
+            </button>
+          </div>
+        }
+      </section>
+    }
+  }
+
+  @if (results().length > 0) {
+    <section class="panel results-panel">
+      <h2>Resultado da Conversão</h2>
+      <div class="results-list">
+        @for (item of results(); track item.id) {
+          <div class="result-card" [class.ok]="item.ok" [class.err]="!item.ok">
+            <div class="result-main">
+              <div class="result-title-row">
+                <strong>{{ item.outputFileName }}</strong>
+                <span class="status-badge" [class]="item.ok ? 'badge-ready' : 'badge-err'">
+                  {{ item.ok ? (item.alreadyPcFormat ? 'Já em PC v1.0' : 'Convertido') : 'Erro' }}
+                </span>
+                @if (item.overwritten) {
+                  <span class="meta-pill">Sobrescrito</span>
+                }
+                @if (item.usedSuffix) {
+                  <span class="meta-pill">Proteção de cópia</span>
+                }
+              </div>
+              <p class="path-line"><code>{{ item.outputPath }}</code></p>
+              <span class="slot-message">
+                {{ item.ok ? item.message : item.error || item.message }}
+              </span>
+              @if (item.validation; as v) {
+                <span class="validation-summary">
+                  {{ formatBytes(v.fileSize) }} • {{ v.blockCount }} blocos •
+                  B0={{ v.b0PayloadLen }} • B6={{ v.b6PayloadLen }} • B16={{ v.b16PayloadLen }} •
+                  B20={{ v.b20PayloadLen }} • B24={{ v.b24PayloadLen }} •
+                  var_space={{ v.varSpace }} • Checksum {{ v.checksumValid ? 'OK' : 'INVÁLIDO' }}
+                </span>
+              }
+            </div>
+            @if (item.ok) {
+              <button type="button" class="btn-secondary" (click)="showInFolder(item.outputPath)">
+                Mostrar na Pasta
+              </button>
+            }
+          </div>
+        }
+      </div>
+    </section>
+  }
+</div>
+

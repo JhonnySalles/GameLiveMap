@@ -240,6 +240,19 @@ export class MapHubComponent implements OnDestroy {
       window.gameLiveMapDesktop.onMapProximityBannerDismissed?.(() => {
         this.proximityBannerDismissed = true;
       });
+
+      window.gameLiveMapDesktop.onSaveConverterOpenMap?.((url) => {
+        if (!url) {
+          return;
+        }
+        this.activeProfile.update((p) => ({
+          ...p,
+          title: p.title.includes('San Andreas') ? p.title : 'GTA San Andreas — JeanRopke (GTASAMap)',
+          provider: 'JeanRopke',
+          mapUrl: url
+        }));
+        void this.loadMap();
+      });
     }
   }
 
@@ -317,6 +330,14 @@ export class MapHubComponent implements OnDestroy {
     if (window.gameLiveMapDesktop?.setMapVisible) {
       void window.gameLiveMapDesktop.setMapVisible(false);
     }
+  }
+
+  openSaveConverter(): void {
+    if (window.gameLiveMapDesktop?.openSaveConverterWindow) {
+      void window.gameLiveMapDesktop.openSaveConverterWindow();
+      return;
+    }
+    window.open('#/save-converter', '_blank', 'width=780,height=690,noopener,noreferrer');
   }
 
   closeHelp(): void {

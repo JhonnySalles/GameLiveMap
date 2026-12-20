@@ -106,5 +106,9 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
   listGamePresets: () => ipcRenderer.invoke('presets:list'),
   saveGamePreset: (preset: unknown) => ipcRenderer.invoke('presets:save', preset),
   deleteGamePreset: (fileName: string) => ipcRenderer.invoke('presets:delete', fileName),
-  openGamePresetsFolder: () => ipcRenderer.invoke('presets:open-folder')
+  openGamePresetsFolder: () => ipcRenderer.invoke('presets:open-folder'),
+  openSaveConverterWindow: () => ipcRenderer.invoke('save-converter:open-window'),
+  onSaveConverterOpenMap: (cb: (url: string) => void) => {
+    ipcRenderer.on('save-converter:request-open-map', (_event, url) => cb(url));
+  }
 });

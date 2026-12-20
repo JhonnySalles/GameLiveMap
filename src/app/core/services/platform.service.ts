@@ -155,6 +155,8 @@ export interface DesktopBridge {
   saveGamePreset: (preset: GamePresetManifest) => Promise<{ ok: boolean; fileName?: string; folderPath?: string; error?: string }>;
   deleteGamePreset: (fileName: string) => Promise<boolean>;
   openGamePresetsFolder: () => Promise<string>;
+  openSaveConverterWindow?: () => Promise<boolean>;
+  onSaveConverterOpenMap?: (cb: (url: string) => void) => void;
 }
 
 declare global {

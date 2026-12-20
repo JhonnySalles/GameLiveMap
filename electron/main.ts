@@ -14,9 +14,11 @@ import {
   logWarn
 } from './logging/logger';
 import { MapViewManager } from './map-view';
+import { SaveConverterManager } from './save-converter/save-converter.manager';
 
 let mainWindow: BrowserWindow | null = null;
 let mapViewManager: MapViewManager | null = null;
+let saveConverterManager: SaveConverterManager | null = null;
 let emulatorWorker: Worker | null = null;
 let systemTray: Tray | null = null;
 let workerShuttingDown = false;
@@ -279,6 +281,7 @@ function createWindow(): void {
   mainWindow.on('restore', () => refreshTrayMenu());
 
   mainWindow.on('closed', () => {
+    saveConverterManager?.closeWindow();
     mapViewManager?.destroy();
     mapViewManager = null;
     mainWindow = null;
@@ -772,6 +775,12 @@ app.whenReady().then(() => {
   logInfo('Main', 'Aplicacao Electron pronta');
   getUserPresetsDir();
   startEmulatorWorker();
+  saveConverterManager = new SaveConverterManager({
+    isDev,
+    getMainWindow: () => mainWindow,
+    resolveAppIconPath
+  });
+  saveConverterManager.registerIpc();
   createWindow();
   createSystemTray();
 
