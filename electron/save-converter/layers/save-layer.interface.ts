@@ -1,11 +1,12 @@
 import {
-  GtasaRegion,
+  GameSaveKey,
   SaveCompatibilityStatus,
+  SaveRegion,
   SaveValidationReport
 } from '../save-converter.types';
 import { Ps2GenericFileEntry } from '../ps2-memory-card.parser';
 
-export type GameSaveKey = 'gta3' | 'gtavc' | 'gtasa';
+export type { GameSaveKey };
 
 export interface SaveClassificationResult {
   status: SaveCompatibilityStatus;
@@ -26,7 +27,7 @@ export interface MatchedPs2Save {
   gameTitle: string;
   jeanRopkeUrl: string;
   slot: number;
-  region: GtasaRegion;
+  region: SaveRegion;
   targetFileName: string;
 }
 
@@ -59,11 +60,10 @@ export interface GameSaveConverterLayer {
   /**
    * Classifica o buffer quanto à compatibilidade e formato atual (PS2 / PC / inválido).
    */
-  classify(data: Buffer, region?: GtasaRegion): SaveClassificationResult;
+  classify(data: Buffer, region?: SaveRegion): SaveClassificationResult;
 
   /**
    * Converte os bytes do save PS2 para o formato PC compatível com o JeanRopke.
    */
   convertToPc(data: Buffer): SaveConversionOutput;
 }
-

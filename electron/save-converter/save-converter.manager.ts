@@ -3,13 +3,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { captureMainException, logInfo, logWarn } from '../logging/logger';
 import {
-  classifyGtasaSave,
-  convertPs2SaveToPcV10,
-  inferSlotFromFileName
-} from './gtasa-save.converter';
+  findMatchingPs2Layer,
+  findMatchingStandaloneLayer,
+  getLayerByKey
+} from './layers';
 import {
+  Ps2GenericFileEntry,
   isPs2MemoryCardBuffer,
-  parsePs2MemoryCard
+  scanPs2MemoryCard
 } from './ps2-memory-card.parser';
 import {
   ConversionResultItem,
@@ -47,7 +48,7 @@ function resolveAvailableOutputPath(
     };
   }
 
-  // Evita sobrescrever arquivo existente (ou o próprio .b original) quando sobrescrita está desativada
+  // Evita sobrescrever arquivo existente (ou o próprio original) quando sobrescrita está desativada
   const ext = path.extname(targetFileName);
   const base = path.basename(targetFileName, ext);
   const suffixedName = `${base}_pc${ext}`;
@@ -83,6 +84,24 @@ export class SaveConverterManager {
 
   constructor(private readonly options: SaveConverterManagerOptions) {}
 
+  private openMapUrl(url?: string): boolean {
+    const targetUrl = url && url.trim().length > 0 ? url.trim() : GTASAMAP_URL;
+    const mainWin = this.options.getMainWindow();
+    if (this.options.openMapUrlInMain) {
+      this.options.openMapUrlInMain(targetUrl);
+    } else if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('save-converter:request-open-map', targetUrl);
+    }
+    if (mainWin && !mainWin.isDestroyed()) {
+      if (mainWin.isMinimized()) {
+        mainWin.restore();
+      }
+      mainWin.show();
+      mainWin.focus();
+    }
+    return true;
+  }
+
   registerIpc(): void {
     if (this.ipcRegistered) {
       return;
@@ -97,12 +116,12 @@ export class SaveConverterManager {
     ipcMain.handle('save-converter:pick-file', async () => {
       const targetWindow = this.converterWindow ?? this.options.getMainWindow();
       const dialogOptions = {
-        title: 'Selecionar Save GTA San Andreas (.ps2 ou .b)',
+        title: 'Selecionar Save GTA (.ps2, .b ou arquivo extraído)',
         filters: [
-          { name: 'Saves PS2 / Memory Card', extensions: ['ps2', 'b'] },
+          { name: 'Memory Card PS2 / Saves (.ps2, .b)', extensions: ['ps2', 'b'] },
           { name: 'Memory Card PS2 (.ps2)', extensions: ['ps2'] },
           { name: 'Arquivo de Save (.b)', extensions: ['b'] },
-          { name: 'Todos os arquivos', extensions: ['*'] }
+          { name: 'Todos os arquivos (saves extraídos)', extensions: ['*'] }
         ],
         properties: ['openFile' as const]
       };
@@ -131,21 +150,12 @@ export class SaveConverterManager {
       return true;
     });
 
+    ipcMain.handle('save-converter:open-map', (_event, url?: string) => {
+      return this.openMapUrl(url);
+    });
+
     ipcMain.handle('save-converter:open-gtasamap', () => {
-      const mainWin = this.options.getMainWindow();
-      if (this.options.openMapUrlInMain) {
-        this.options.openMapUrlInMain(GTASAMAP_URL);
-      } else if (mainWin && !mainWin.isDestroyed()) {
-        mainWin.webContents.send('save-converter:request-open-map', GTASAMAP_URL);
-      }
-      if (mainWin && !mainWin.isDestroyed()) {
-        if (mainWin.isMinimized()) {
-          mainWin.restore();
-        }
-        mainWin.show();
-        mainWin.focus();
-      }
-      return true;
+      return this.openMapUrl(GTASAMAP_URL);
     });
   }
 
@@ -161,12 +171,12 @@ export class SaveConverterManager {
 
     const iconPath = this.options.resolveAppIconPath();
     this.converterWindow = new BrowserWindow({
-      width: 780,
-      height: 690,
-      minWidth: 640,
+      width: 820,
+      height: 710,
+      minWidth: 660,
       minHeight: 540,
       backgroundColor: '#0b0f17',
-      title: 'GameLiveMap — Conversor de Save PS2 → PC (GTA San Andreas)',
+      title: 'GameLiveMap — Conversor de Save PS2 → PC (GTA III / Vice City / San Andreas)',
       icon: iconPath,
       autoHideMenuBar: true,
       webPreferences: {
@@ -183,7 +193,7 @@ export class SaveConverterManager {
     });
 
     this.converterWindow.webContents.on('will-navigate', (event, navUrl) => {
-      if (navUrl.startsWith('file://') && /\.(ps2|b)$/i.test(navUrl)) {
+      if (navUrl.startsWith('file://') && !navUrl.includes('index.html')) {
         event.preventDefault();
       }
     });
@@ -243,26 +253,51 @@ export class SaveConverterManager {
       const ext = path.extname(resolvedPath).toLowerCase();
 
       if (ext === '.ps2' || isPs2MemoryCardBuffer(rawBuffer)) {
-        const parsed = parsePs2MemoryCard(rawBuffer);
-        const slots: InspectedSaveSlot[] = parsed.saves.map((entry) => {
-          const classification = classifyGtasaSave(entry.data);
-          const targetPath = path.join(sourceDir, entry.targetFileName);
-          return {
-            id: entry.id,
-            slot: entry.slot,
-            folderName: entry.folderName,
-            region: entry.region,
-            originalName: entry.originalName,
-            targetFileName: entry.targetFileName,
-            sizeBytes: entry.sizeBytes,
-            versionIdHex: classification.versionIdHex,
-            status: classification.status,
-            statusMessage: classification.message,
-            canConvert: classification.canConvert,
-            selectedByDefault: classification.status === 'ready-ps2-ntscu',
-            targetExists: fs.existsSync(targetPath),
-            sameAsSource: false
-          };
+        const scan = scanPs2MemoryCard(rawBuffer);
+        const slots: InspectedSaveSlot[] = [];
+
+        for (const folder of scan.folders) {
+          for (const file of folder.files) {
+            const matched = findMatchingPs2Layer(file);
+            if (!matched) {
+              continue;
+            }
+            const { layer, match } = matched;
+            const classification = layer.classify(file.data, match.region);
+            const targetPath = path.join(sourceDir, match.targetFileName);
+            const id = `${file.folderName}::${file.fileName}`;
+
+            slots.push({
+              id,
+              gameKey: match.gameKey,
+              gameTitle: match.gameTitle,
+              jeanRopkeUrl: match.jeanRopkeUrl,
+              slot: match.slot,
+              folderName: file.folderName,
+              region: match.region,
+              originalName: file.fileName,
+              targetFileName: match.targetFileName,
+              sizeBytes: file.sizeBytes,
+              versionIdHex: classification.versionIdHex,
+              status: classification.status,
+              statusMessage: classification.message,
+              canConvert: classification.canConvert,
+              selectedByDefault:
+                classification.canConvert &&
+                (classification.status === 'ready-ps2' ||
+                  classification.status === 'ready-ps2-ntscu'),
+              targetExists: fs.existsSync(targetPath),
+              sameAsSource: false
+            });
+          }
+        }
+
+        slots.sort((a, b) => {
+          const gameDiff = a.gameTitle.localeCompare(b.gameTitle);
+          if (gameDiff !== 0) {
+            return gameDiff;
+          }
+          return (a.slot ?? 99) - (b.slot ?? 99);
         });
 
         return {
@@ -271,15 +306,30 @@ export class SaveConverterManager {
           sourceDir,
           sourceFileName,
           sourceKind: 'ps2-mc',
-          memoryCardInfo: parsed.header,
+          memoryCardInfo: scan.header,
           slots
         };
       }
 
-      // Arquivo .b avulso
-      const classification = classifyGtasaSave(rawBuffer);
-      const inferredSlot = inferSlotFromFileName(sourceFileName);
-      const targetFileName = inferredSlot ? `GTASAsf${inferredSlot}.b` : `GTASAsf1.b`;
+      // Arquivo avulso (.b ou extraído sem extensão)
+      const layer = findMatchingStandaloneLayer(sourceFileName, rawBuffer);
+      if (!layer) {
+        return {
+          ok: false,
+          error:
+            'Arquivo não reconhecido como save de GTA III, GTA Vice City ou GTA San Andreas.',
+          sourcePath: resolvedPath,
+          sourceDir,
+          sourceFileName,
+          sourceKind: 'standalone-b',
+          slots: []
+        };
+      }
+
+      const classification = layer.classify(rawBuffer);
+      const inferredSlot = layer.inferSlotFromFileName(sourceFileName);
+      const slot = inferredSlot ?? 1;
+      const targetFileName = layer.formatTargetFileName(slot);
       const targetPath = path.join(sourceDir, targetFileName);
       const sameAsSource =
         path.resolve(targetPath).toLowerCase() === resolvedPath.toLowerCase();
@@ -293,9 +343,12 @@ export class SaveConverterManager {
         slots: [
           {
             id: 'standalone',
-            slot: inferredSlot ?? 1,
+            gameKey: layer.gameKey,
+            gameTitle: layer.gameTitle,
+            jeanRopkeUrl: layer.jeanRopkeUrl,
+            slot,
             folderName: '(arquivo avulso)',
-            region: classification.status === 'ready-ps2-ntscu' ? 'NTSC-U' : 'UNKNOWN',
+            region: classification.canConvert ? 'NTSC-U' : 'UNKNOWN',
             originalName: sourceFileName,
             targetFileName,
             sizeBytes: rawBuffer.length,
@@ -346,11 +399,41 @@ export class SaveConverterManager {
       const results: ConversionResultItem[] = [];
 
       if (isMemoryCard) {
-        const parsed = parsePs2MemoryCard(rawBuffer);
+        const scan = scanPs2MemoryCard(rawBuffer);
         const selectedSet = new Set(request.selectedSlotIds);
-        const toConvert = parsed.saves.filter((s) => selectedSet.has(s.id));
+        const matchedEntries: Array<{
+          id: string;
+          file: Ps2GenericFileEntry;
+          gameKey: 'gta3' | 'gtavc' | 'gtasa';
+          gameTitle: string;
+          jeanRopkeUrl: string;
+          slot: number;
+          targetFileName: string;
+        }> = [];
 
-        if (toConvert.length === 0) {
+        for (const folder of scan.folders) {
+          for (const file of folder.files) {
+            const matched = findMatchingPs2Layer(file);
+            if (!matched) {
+              continue;
+            }
+            const id = `${file.folderName}::${file.fileName}`;
+            if (!selectedSet.has(id)) {
+              continue;
+            }
+            matchedEntries.push({
+              id,
+              file,
+              gameKey: matched.match.gameKey,
+              gameTitle: matched.match.gameTitle,
+              jeanRopkeUrl: matched.match.jeanRopkeUrl,
+              slot: matched.match.slot,
+              targetFileName: matched.match.targetFileName
+            });
+          }
+        }
+
+        if (matchedEntries.length === 0) {
           return {
             ok: false,
             sourceDir,
@@ -359,9 +442,13 @@ export class SaveConverterManager {
           };
         }
 
-        for (const entry of toConvert) {
+        for (const entry of matchedEntries) {
+          const layer = getLayerByKey(entry.gameKey);
+          if (!layer) {
+            continue;
+          }
           try {
-            const converted = convertPs2SaveToPcV10(entry.data);
+            const converted = layer.convertToPc(entry.file.data);
             const target = resolveAvailableOutputPath(
               sourceDir,
               entry.targetFileName,
@@ -371,8 +458,11 @@ export class SaveConverterManager {
             fs.writeFileSync(target.outputPath, converted.output);
             results.push({
               id: entry.id,
+              gameKey: entry.gameKey,
+              gameTitle: entry.gameTitle,
+              jeanRopkeUrl: entry.jeanRopkeUrl,
               slot: entry.slot,
-              originalName: entry.originalName,
+              originalName: entry.file.fileName,
               outputFileName: target.outputFileName,
               outputPath: target.outputPath,
               ok: true,
@@ -381,14 +471,17 @@ export class SaveConverterManager {
               usedSuffix: target.usedSuffix,
               validation: converted.validation,
               message: converted.alreadyPcFormat
-                ? 'Save já estava no formato PC v1.0 e foi salvo validado.'
-                : 'Convertido para PC v1.0 e validado com sucesso.'
+                ? 'Save já estava no formato PC válido.'
+                : 'Convertido para formato PC e validado com sucesso.'
             });
           } catch (err) {
             results.push({
               id: entry.id,
+              gameKey: entry.gameKey,
+              gameTitle: entry.gameTitle,
+              jeanRopkeUrl: entry.jeanRopkeUrl,
               slot: entry.slot,
-              originalName: entry.originalName,
+              originalName: entry.file.fileName,
               outputFileName: entry.targetFileName,
               outputPath: path.join(sourceDir, entry.targetFileName),
               ok: false,
@@ -401,16 +494,27 @@ export class SaveConverterManager {
           }
         }
       } else {
+        const layer = findMatchingStandaloneLayer(path.basename(resolvedPath), rawBuffer);
+        if (!layer) {
+          return {
+            ok: false,
+            sourceDir,
+            results: [],
+            error:
+              'Arquivo não reconhecido como save de GTA III, GTA Vice City ou GTA San Andreas.'
+          };
+        }
+
         const slotNumber =
           request.overrideSlotForStandalone &&
           request.overrideSlotForStandalone >= 1 &&
           request.overrideSlotForStandalone <= 8
             ? request.overrideSlotForStandalone
-            : (inferSlotFromFileName(path.basename(resolvedPath)) ?? 1);
-        const targetFileName = `GTASAsf${slotNumber}.b`;
+            : (layer.inferSlotFromFileName(path.basename(resolvedPath)) ?? 1);
+        const targetFileName = layer.formatTargetFileName(slotNumber);
 
         try {
-          const converted = convertPs2SaveToPcV10(rawBuffer);
+          const converted = layer.convertToPc(rawBuffer);
           const target = resolveAvailableOutputPath(
             sourceDir,
             targetFileName,
@@ -420,6 +524,9 @@ export class SaveConverterManager {
           fs.writeFileSync(target.outputPath, converted.output);
           results.push({
             id: 'standalone',
+            gameKey: layer.gameKey,
+            gameTitle: layer.gameTitle,
+            jeanRopkeUrl: layer.jeanRopkeUrl,
             slot: slotNumber,
             originalName: path.basename(resolvedPath),
             outputFileName: target.outputFileName,
@@ -430,12 +537,15 @@ export class SaveConverterManager {
             usedSuffix: target.usedSuffix,
             validation: converted.validation,
             message: converted.alreadyPcFormat
-              ? 'Arquivo já estava no formato PC v1.0 válido.'
-              : 'Convertido para PC v1.0 e validado com sucesso.'
+              ? 'Arquivo já estava no formato PC válido.'
+              : 'Convertido para formato PC e validado com sucesso.'
           });
         } catch (err) {
           results.push({
             id: 'standalone',
+            gameKey: layer.gameKey,
+            gameTitle: layer.gameTitle,
+            jeanRopkeUrl: layer.jeanRopkeUrl,
             slot: slotNumber,
             originalName: path.basename(resolvedPath),
             outputFileName: targetFileName,
@@ -444,7 +554,7 @@ export class SaveConverterManager {
             alreadyPcFormat: false,
             overwritten: false,
             usedSuffix: false,
-            message: 'Falha ao converter o arquivo .b.',
+            message: 'Falha ao converter o arquivo de save.',
             error: err instanceof Error ? err.message : String(err)
           });
         }
@@ -473,4 +583,3 @@ export class SaveConverterManager {
     }
   }
 }
-

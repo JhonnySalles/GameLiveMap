@@ -94,7 +94,16 @@ export class GtasaSaveLayer implements GameSaveConverterLayer {
   }
 
   convertToPc(data: Buffer): SaveConversionOutput {
-    return convertPs2SaveToPcV10(data);
+    const res = convertPs2SaveToPcV10(data);
+    return {
+      output: res.output,
+      alreadyPcFormat: res.alreadyPcFormat,
+      validation: {
+        ...res.validation,
+        gameKey: this.gameKey,
+        summaryText: `${res.validation.blockCount} blocos • B0=${res.validation.b0PayloadLen} • B6=${res.validation.b6PayloadLen} • B16=${res.validation.b16PayloadLen} • var_space=${res.validation.varSpace}`
+      }
+    };
   }
 }
 

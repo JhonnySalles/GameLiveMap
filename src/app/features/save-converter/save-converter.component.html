@@ -6,23 +6,23 @@
 >
   <header class="converter-header">
     <div>
-      <span class="converter-badge">GTA San Andreas • PS2 → PC v1.0</span>
-      <h1>Conversor de Save para JeanRopke (GTASAMap)</h1>
+      <span class="converter-badge">GTA III • Vice City • San Andreas • PS2 → PC</span>
+      <h1>Conversor de Save para JeanRopke</h1>
       <p class="subtitle">
-        Importe uma imagem de Memory Card (<code>.ps2</code>) ou um save extraído (<code>.b</code>).
-        A versão convertida será gerada diretamente na <strong>mesma pasta</strong> do arquivo original.
+        Importe uma imagem de Memory Card (<code>.ps2</code>) ou um save extraído (<code>.b</code> / sem extensão).
+        Todos os saves GTA suportados serão detectados automaticamente e salvos na <strong>mesma pasta</strong> do arquivo original.
       </p>
     </div>
-    <button type="button" class="btn-chip" (click)="openGtaSaMap()">
-      Abrir GTASAMap (JeanRopke)
+    <button type="button" class="btn-chip" (click)="openJeanRopkeMap()">
+      {{ primaryMapTarget().label }}
     </button>
   </header>
 
   @if (!isDesktopSupported) {
     <section class="panel alert-panel">
-      <strong>Modo Web detectado:</strong> para ler e gravar automaticamente o arquivo
-      <code>GTASAsfX.b</code> na mesma pasta do save original, abra esta janela a partir do
-      aplicativo Windows (<code>.exe</code>).
+      <strong>Modo Web detectado:</strong> para ler e gravar automaticamente os arquivos
+      <code>GTA3sfX.b</code>, <code>GTAVCsfX.b</code> e <code>GTASAsfX.b</code> na mesma pasta do save original,
+      abra esta janela a partir do aplicativo Windows (<code>.exe</code>).
     </section>
   }
 
@@ -36,11 +36,11 @@
         @if (loading()) {
           Analisando arquivo de save...
         } @else {
-          Clique para selecionar ou arraste um arquivo .ps2 / .b aqui
+          Clique para selecionar ou arraste um arquivo .ps2 / save aqui
         }
       </strong>
       <span class="hint">
-        Suporta Memory Card PS2 (8 MB com ou sem ECC) e saves avulsos <code>.b</code> (202.752 bytes).
+        Suporta Memory Card PS2 (8 MB com ou sem ECC) e saves avulsos de GTA III, Vice City e San Andreas.
       </span>
       <button
         type="button"
@@ -48,7 +48,7 @@
         [disabled]="!isDesktopSupported || loading()"
         (click)="$event.stopPropagation(); selectFile()"
       >
-        Selecionar Arquivo (.ps2 / .b)
+        Selecionar Arquivo (.ps2 / save)
       </button>
     </div>
   </section>
@@ -74,7 +74,10 @@
             <div class="mc-meta">
               <span class="meta-pill">{{ mc.hasEcc ? 'Com ECC (528 B/pág)' : 'Sem ECC (512 B/pág)' }}</span>
               <span class="meta-pill">{{ formatBytes(mc.fileSizeBytes) }}</span>
-              <span class="meta-pill">{{ info.slots.length }} save(s)</span>
+              <span class="meta-pill">{{ info.slots.length }} save(s) GTA</span>
+              @if (detectedGamesSummary()) {
+                <span class="meta-pill">{{ detectedGamesSummary() }}</span>
+              }
             </div>
           }
         </div>
@@ -111,11 +114,19 @@
                 />
                 <div class="slot-info">
                   <div class="slot-title-row">
+                    <span class="game-pill">{{ getGameShortLabel(slot.gameKey) }}</span>
                     <strong>{{ slot.originalName }}</strong>
                     <span class="status-badge" [class]="getStatusBadgeClass(slot.status)">
                       {{ getStatusBadgeLabel(slot.status) }}
                     </span>
-                    <span class="meta-pill">→ {{ info.sourceKind === 'standalone-b' ? 'GTASAsf' + standaloneSlotOverride() + '.b' : slot.targetFileName }}</span>
+                    <span class="meta-pill">
+                      →
+                      {{
+                        info.sourceKind === 'standalone-b'
+                          ? getTargetFilePrefix(slot.gameKey) + standaloneSlotOverride() + '.b'
+                          : slot.targetFileName
+                      }}
+                    </span>
                   </div>
                   <div class="slot-meta-row">
                     <span>{{ slot.folderName }}</span>
@@ -148,7 +159,9 @@
                 (ngModelChange)="updateStandaloneSlot($event)"
               >
                 @for (n of slotNumbers; track n) {
-                  <option [ngValue]="n">Slot {{ n }} (GTASAsf{{ n }}.b)</option>
+                  <option [ngValue]="n">
+                    Slot {{ n }} ({{ getTargetFilePrefix(info.slots[0].gameKey) }}{{ n }}.b)
+                  </option>
                 }
               </select>
             </div>
@@ -190,9 +203,10 @@
           <div class="result-card" [class.ok]="item.ok" [class.err]="!item.ok">
             <div class="result-main">
               <div class="result-title-row">
+                <span class="game-pill">{{ getGameShortLabel(item.gameKey) }}</span>
                 <strong>{{ item.outputFileName }}</strong>
                 <span class="status-badge" [class]="item.ok ? 'badge-ready' : 'badge-err'">
-                  {{ item.ok ? (item.alreadyPcFormat ? 'Já em PC v1.0' : 'Convertido') : 'Erro' }}
+                  {{ item.ok ? (item.alreadyPcFormat ? 'Já em PC' : 'Convertido') : 'Erro' }}
                 </span>
                 @if (item.overwritten) {
                   <span class="meta-pill">Sobrescrito</span>
@@ -207,17 +221,30 @@
               </span>
               @if (item.validation; as v) {
                 <span class="validation-summary">
-                  {{ formatBytes(v.fileSize) }} • {{ v.blockCount }} blocos •
-                  B0={{ v.b0PayloadLen }} • B6={{ v.b6PayloadLen }} • B16={{ v.b16PayloadLen }} •
-                  B20={{ v.b20PayloadLen }} • B24={{ v.b24PayloadLen }} •
-                  var_space={{ v.varSpace }} • Checksum {{ v.checksumValid ? 'OK' : 'INVÁLIDO' }}
+                  {{ formatBytes(v.fileSize) }} •
+                  @if (v.summaryText) {
+                    {{ v.summaryText }}
+                  } @else {
+                    {{ v.blockCount }} blocos • B0={{ v.b0PayloadLen }} • B6={{ v.b6PayloadLen }} •
+                    B16={{ v.b16PayloadLen }} • B20={{ v.b20PayloadLen }} • B24={{ v.b24PayloadLen }} •
+                    var_space={{ v.varSpace }} • Checksum {{ v.checksumValid ? 'OK' : 'INVÁLIDO' }}
+                  }
                 </span>
               }
             </div>
             @if (item.ok) {
-              <button type="button" class="btn-secondary" (click)="showInFolder(item.outputPath)">
-                Mostrar na Pasta
-              </button>
+              <div class="result-actions">
+                <button type="button" class="btn-secondary" (click)="showInFolder(item.outputPath)">
+                  Mostrar na Pasta
+                </button>
+                <button
+                  type="button"
+                  class="btn-chip"
+                  (click)="openJeanRopkeMap(item.jeanRopkeUrl)"
+                >
+                  Abrir Mapa
+                </button>
+              </div>
             }
           </div>
         }
@@ -225,4 +252,3 @@
     </section>
   }
 </div>
-

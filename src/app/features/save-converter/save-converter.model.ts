@@ -1,23 +1,29 @@
-export type GtasaRegion = 'NTSC-U' | 'PAL' | 'NTSC-J' | 'UNKNOWN';
+export type GameSaveKey = 'gta3' | 'gtavc' | 'gtasa';
+export type SaveRegion = 'NTSC-U' | 'PAL' | 'NTSC-J' | 'UNKNOWN';
+export type GtasaRegion = SaveRegion;
 export type SaveSourceKind = 'ps2-mc' | 'standalone-b';
 export type SaveCompatibilityStatus =
   | 'ready-ps2-ntscu'
   | 'already-pc-v10'
+  | 'ready-ps2'
+  | 'already-pc'
   | 'unsupported-layout'
   | 'invalid';
 
 export interface SaveValidationReport {
   valid: boolean;
+  gameKey?: GameSaveKey;
   fileSize: number;
   blockCount: number;
   firstBlockOffset: number;
   versionIdHex: string;
-  b0PayloadLen: number;
-  b6PayloadLen: number;
-  b16PayloadLen: number;
-  b20PayloadLen: number;
-  b24PayloadLen: number;
-  varSpace: number;
+  summaryText?: string;
+  b0PayloadLen?: number;
+  b6PayloadLen?: number;
+  b16PayloadLen?: number;
+  b20PayloadLen?: number;
+  b24PayloadLen?: number;
+  varSpace?: number;
   storedChecksum: number;
   computedChecksum: number;
   checksumValid: boolean;
@@ -26,9 +32,12 @@ export interface SaveValidationReport {
 
 export interface InspectedSaveSlot {
   id: string;
+  gameKey: GameSaveKey;
+  gameTitle: string;
+  jeanRopkeUrl: string;
   slot: number | null;
   folderName: string;
-  region: GtasaRegion;
+  region: SaveRegion;
   originalName: string;
   targetFileName: string;
   sizeBytes: number;
@@ -71,6 +80,9 @@ export interface ConvertSaveRequest {
 
 export interface ConversionResultItem {
   id: string;
+  gameKey: GameSaveKey;
+  gameTitle: string;
+  jeanRopkeUrl: string;
   slot: number | null;
   originalName: string;
   outputFileName: string;
@@ -96,6 +108,7 @@ export interface SaveConverterDesktopBridge {
   inspectFile: (filePath: string) => Promise<SaveSourceInspection>;
   convertSaves: (payload: ConvertSaveRequest) => Promise<ConvertSaveResponse>;
   showItemInFolder: (targetPath: string) => Promise<boolean>;
+  openJeanRopkeMap?: (url?: string) => Promise<boolean>;
   openGtaSaMap: () => Promise<boolean>;
   getPathForFile: (file: File) => string;
 }
@@ -106,5 +119,6 @@ declare global {
   }
 }
 
+export const GTA3MAP_URL = 'https://jeanropke.github.io/GTAIIIMap/';
+export const GTAVCMAP_URL = 'https://jeanropke.github.io/GTAVCMap/';
 export const GTASAMAP_URL = 'https://jeanropke.github.io/GTASAMap/';
-

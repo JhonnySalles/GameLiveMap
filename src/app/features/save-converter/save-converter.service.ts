@@ -58,12 +58,20 @@ export class SaveConverterService {
     return window.saveConverterDesktop.showItemInFolder(targetPath);
   }
 
-  async openGtaSaMap(): Promise<void> {
-    if (window.saveConverterDesktop) {
+  async openJeanRopkeMap(url: string = GTASAMAP_URL): Promise<void> {
+    const targetUrl = url || GTASAMAP_URL;
+    if (window.saveConverterDesktop?.openJeanRopkeMap) {
+      await window.saveConverterDesktop.openJeanRopkeMap(targetUrl);
+      return;
+    }
+    if (window.saveConverterDesktop && targetUrl === GTASAMAP_URL) {
       await window.saveConverterDesktop.openGtaSaMap();
       return;
     }
-    window.open(GTASAMAP_URL, '_blank', 'noopener,noreferrer');
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  async openGtaSaMap(): Promise<void> {
+    await this.openJeanRopkeMap(GTASAMAP_URL);
   }
 }
-

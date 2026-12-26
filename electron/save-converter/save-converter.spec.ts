@@ -1,5 +1,19 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import {
+  classifyGta3Save,
+  convertGta3Ps2ToPc,
+  inferGta3SlotFromFileName,
+  validateGta3PcSave
+} from './gta3-save.converter';
+import {
+  classifyGtavcSave,
+  convertGtavcPs2ToPc,
+  inferGtavcSlotFromFileName,
+  validateGtavcPcSave
+} from './gtavc-save.converter';
 import {
   classifyGtasaSave,
   computeSaveChecksum,
@@ -7,8 +21,10 @@ import {
   inferSlotFromFileName,
   validatePcV10Save
 } from './gtasa-save.converter';
-import { parsePs2MemoryCard } from './ps2-memory-card.parser';
+import { findMatchingPs2Layer, findMatchingStandaloneLayer } from './layers';
+import { parsePs2MemoryCard, scanPs2MemoryCard } from './ps2-memory-card.parser';
 import {
+  GTA3_PC_SAVE_SIZE,
   GTASA_PC_V10_B0_PAYLOAD,
   GTASA_PC_V10_B16_PAYLOAD,
   GTASA_PC_V10_B20_PAYLOAD,
@@ -19,6 +35,7 @@ import {
   GTASA_PS2_NTSC_U_B16_PAYLOAD,
   GTASA_PS2_NTSC_U_VAR_SPACE,
   GTASA_SAVE_SIZE,
+  GTAVC_PC_SAVE_SIZE,
   PS2_MC_MAGIC
 } from './save-converter.types';
 
@@ -206,6 +223,76 @@ describe('GTA SA PS2 → PC Save Converter Unit', () => {
     assert.equal(inferSlotFromFileName('GTASAsf3.b'), 3);
     assert.equal(inferSlotFromFileName('GTASAsf8_pc.b'), 8);
     assert.equal(inferSlotFromFileName('meu_save.b'), null);
+    assert.equal(inferGta3SlotFromFileName("2 'THE EXCHANGE'"), 2);
+    assert.equal(inferGta3SlotFromFileName('GTA3sf4.b'), 4);
+    assert.equal(inferGtavcSlotFromFileName('1: Shakedown'), 1);
+    assert.equal(inferGtavcSlotFromFileName('GTAVCsf7.b'), 7);
+  });
+
+  it('detecta e converte todos os GTAs dos Memory Cards reais em sav/', () => {
+    const savDir = path.resolve(process.cwd(), 'sav');
+    const mc1Path = path.join(savDir, 'MemCard.ps2');
+    const mc2Path = path.join(savDir, 'MemCard2.ps2');
+    const mc3Path = path.join(savDir, 'MemCard3.ps2');
+
+    if (fs.existsSync(mc1Path)) {
+      const scan1 = scanPs2MemoryCard(fs.readFileSync(mc1Path));
+      const matches1 = scan1.folders.flatMap((folder) =>
+        folder.files
+          .map((file) => ({ file, hit: findMatchingPs2Layer(file) }))
+          .filter((x): x is { file: typeof x.file; hit: NonNullable<typeof x.hit> } => Boolean(x.hit))
+      );
+
+      const gta3Matches = matches1.filter((m) => m.hit.match.gameKey === 'gta3');
+      const gtavcMatches = matches1.filter((m) => m.hit.match.gameKey === 'gtavc');
+      assert.equal(gta3Matches.length, 3);
+      assert.equal(gtavcMatches.length, 2);
+
+      for (const m of gta3Matches) {
+        const cls = classifyGta3Save(m.file.data);
+        assert.equal(cls.status, 'ready-ps2');
+        assert.equal(cls.canConvert, true);
+        const conv = convertGta3Ps2ToPc(m.file.data);
+        assert.equal(conv.alreadyPcFormat, false);
+        assert.equal(conv.output.length, GTA3_PC_SAVE_SIZE);
+        assert.equal(validateGta3PcSave(conv.output).valid, true);
+        assert.equal(convertGta3Ps2ToPc(conv.output).alreadyPcFormat, true);
+        assert.equal(findMatchingStandaloneLayer('extracted', m.file.data)?.gameKey, 'gta3');
+      }
+
+      for (const m of gtavcMatches) {
+        const cls = classifyGtavcSave(m.file.data);
+        assert.equal(cls.status, 'ready-ps2');
+        assert.equal(cls.canConvert, true);
+        const conv = convertGtavcPs2ToPc(m.file.data);
+        assert.equal(conv.alreadyPcFormat, false);
+        assert.equal(conv.output.length, GTAVC_PC_SAVE_SIZE);
+        assert.equal(validateGtavcPcSave(conv.output).valid, true);
+        assert.equal(convertGtavcPs2ToPc(conv.output).alreadyPcFormat, true);
+        assert.equal(findMatchingStandaloneLayer('extracted', m.file.data)?.gameKey, 'gtavc');
+      }
+    }
+
+    if (fs.existsSync(mc2Path)) {
+      const scan2 = scanPs2MemoryCard(fs.readFileSync(mc2Path));
+      const matches2 = scan2.folders.flatMap((folder) =>
+        folder.files.map((file) => findMatchingPs2Layer(file)).filter(Boolean)
+      );
+      assert.equal(matches2.length, 0);
+    }
+
+    if (fs.existsSync(mc3Path)) {
+      const scan3 = scanPs2MemoryCard(fs.readFileSync(mc3Path));
+      const matches3 = scan3.folders.flatMap((folder) =>
+        folder.files
+          .map((file) => ({ file, hit: findMatchingPs2Layer(file) }))
+          .filter((x): x is { file: typeof x.file; hit: NonNullable<typeof x.hit> } => Boolean(x.hit))
+      );
+      assert.equal(matches3.length, 1);
+      assert.equal(matches3[0].hit.match.gameKey, 'gtasa');
+      const convSa = matches3[0].hit.layer.convertToPc(matches3[0].file.data);
+      assert.equal(convSa.validation.valid, true);
+    }
   });
 });
 

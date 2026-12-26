@@ -18,6 +18,36 @@ export const GTASA_PC_V10_B16_PAYLOAD = 1_940;
 export const GTASA_PC_V10_B20_PAYLOAD = 104;
 export const GTASA_PC_V10_B24_PAYLOAD = 4_764;
 
+export const GTA3_PC_SAVE_SIZE = 201_820;
+export const GTA3_PC_BLOCK_COUNT = 20;
+export const GTA3_PC_SCR_OFFSET = 196;
+export const GTA3_PC_SCRIPT_SPACE = 17_252;
+
+export const GTAVC_PC_SAVE_SIZE = 201_828;
+export const GTAVC_PC_BLOCK_COUNT = 23;
+export const GTAVC_PC_SCRIPT_SPACE = 34_336;
+export const GTAVC_PS2_SCRIPT_SPACE = 34_344;
+
+export const GTA3_SAVE_FOLDERS: ReadonlyArray<{
+  prefix: string;
+  region: SaveRegion;
+}> = [
+  { prefix: 'BASLUS-20062', region: 'NTSC-U' },
+  { prefix: 'BESLES-50330', region: 'PAL' },
+  { prefix: 'BISLPM-65080', region: 'NTSC-J' },
+  { prefix: 'BISLPS-25060', region: 'NTSC-J' }
+];
+
+export const GTAVC_SAVE_FOLDERS: ReadonlyArray<{
+  prefix: string;
+  region: SaveRegion;
+}> = [
+  { prefix: 'BASLUS-20552', region: 'NTSC-U' },
+  { prefix: 'BESLES-51061', region: 'PAL' },
+  { prefix: 'BISLPM-65488', region: 'NTSC-J' },
+  { prefix: 'BISLPM-65624', region: 'NTSC-J' }
+];
+
 export const GTASA_SAVE_FOLDERS: ReadonlyArray<{
   prefix: string;
   region: GtasaRegion;
@@ -27,28 +57,36 @@ export const GTASA_SAVE_FOLDERS: ReadonlyArray<{
   { prefix: 'BISLPM-65984', region: 'NTSC-J' }
 ];
 
+export const GTA3MAP_URL = 'https://jeanropke.github.io/GTAIIIMap/';
+export const GTAVCMAP_URL = 'https://jeanropke.github.io/GTAVCMap/';
 export const GTASAMAP_URL = 'https://jeanropke.github.io/GTASAMap/';
 
-export type GtasaRegion = 'NTSC-U' | 'PAL' | 'NTSC-J' | 'UNKNOWN';
+export type GameSaveKey = 'gta3' | 'gtavc' | 'gtasa';
+export type SaveRegion = 'NTSC-U' | 'PAL' | 'NTSC-J' | 'UNKNOWN';
+export type GtasaRegion = SaveRegion;
 export type SaveSourceKind = 'ps2-mc' | 'standalone-b';
 export type SaveCompatibilityStatus =
   | 'ready-ps2-ntscu'
   | 'already-pc-v10'
+  | 'ready-ps2'
+  | 'already-pc'
   | 'unsupported-layout'
   | 'invalid';
 
 export interface SaveValidationReport {
   valid: boolean;
+  gameKey?: GameSaveKey;
   fileSize: number;
   blockCount: number;
   firstBlockOffset: number;
   versionIdHex: string;
-  b0PayloadLen: number;
-  b6PayloadLen: number;
-  b16PayloadLen: number;
-  b20PayloadLen: number;
-  b24PayloadLen: number;
-  varSpace: number;
+  summaryText?: string;
+  b0PayloadLen?: number;
+  b6PayloadLen?: number;
+  b16PayloadLen?: number;
+  b20PayloadLen?: number;
+  b24PayloadLen?: number;
+  varSpace?: number;
   storedChecksum: number;
   computedChecksum: number;
   checksumValid: boolean;
@@ -57,9 +95,12 @@ export interface SaveValidationReport {
 
 export interface InspectedSaveSlot {
   id: string;
+  gameKey: GameSaveKey;
+  gameTitle: string;
+  jeanRopkeUrl: string;
   slot: number | null;
   folderName: string;
-  region: GtasaRegion;
+  region: SaveRegion;
   originalName: string;
   targetFileName: string;
   sizeBytes: number;
@@ -102,6 +143,9 @@ export interface ConvertSaveRequest {
 
 export interface ConversionResultItem {
   id: string;
+  gameKey: GameSaveKey;
+  gameTitle: string;
+  jeanRopkeUrl: string;
   slot: number | null;
   originalName: string;
   outputFileName: string;
@@ -121,4 +165,3 @@ export interface ConvertSaveResponse {
   results: ConversionResultItem[];
   error?: string;
 }
-

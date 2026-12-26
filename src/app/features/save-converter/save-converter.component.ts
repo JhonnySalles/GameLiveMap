@@ -2,6 +2,10 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ConversionResultItem,
+  GTA3MAP_URL,
+  GTASAMAP_URL,
+  GTAVCMAP_URL,
+  GameSaveKey,
   InspectedSaveSlot,
   SaveSourceInspection
 } from './save-converter.model';
@@ -39,6 +43,37 @@ export class SaveConverterComponent {
   });
 
   readonly selectedCount = computed(() => this.selectedSlotIds().length);
+
+  readonly detectedGamesSummary = computed(() => {
+    const info = this.inspection();
+    if (!info?.ok || info.slots.length === 0) {
+      return '';
+    }
+    const labels = new Set(info.slots.map((s) => this.getGameShortLabel(s.gameKey)));
+    return [...labels].join(', ');
+  });
+
+  readonly primaryMapTarget = computed(() => {
+    const okResults = this.results().filter((r) => r.ok && r.jeanRopkeUrl);
+    if (okResults.length > 0) {
+      return {
+        label: `Abrir ${this.getGameShortLabel(okResults[0].gameKey)} (JeanRopke)`,
+        url: okResults[0].jeanRopkeUrl
+      };
+    }
+    const info = this.inspection();
+    const firstSlot = info?.slots?.[0];
+    if (firstSlot?.jeanRopkeUrl) {
+      return {
+        label: `Abrir ${this.getGameShortLabel(firstSlot.gameKey)} (JeanRopke)`,
+        url: firstSlot.jeanRopkeUrl
+      };
+    }
+    return {
+      label: 'Abrir GTASAMap (JeanRopke)',
+      url: GTASAMAP_URL
+    };
+  });
 
   readonly hasTargetConflict = computed(() => {
     const info = this.inspection();
@@ -82,7 +117,7 @@ export class SaveConverterComponent {
     const resolvedPath = this.converterService.getPathForDroppedFile(file);
     if (!resolvedPath) {
       this.errorMessage.set(
-        'Não foi possível obter o caminho local do arquivo. Use o botão "Selecionar Arquivo (.ps2 / .b)".'
+        'Não foi possível obter o caminho local do arquivo. Use o botão "Selecionar Arquivo (.ps2 / save)".'
       );
       return;
     }
@@ -112,7 +147,7 @@ export class SaveConverterComponent {
       }
       if (info.slots.length === 0) {
         this.errorMessage.set(
-          'Nenhum save de GTA San Andreas (BASLUS-20946 / BESLES-52541 / BISLPM-65984) foi encontrado neste Memory Card.'
+          'Nenhum save dos jogos GTA suportados (GTA III, GTA Vice City ou GTA San Andreas) foi encontrado neste Memory Card.'
         );
       }
     } finally {
@@ -156,6 +191,28 @@ export class SaveConverterComponent {
     }
   }
 
+  getTargetFilePrefix(gameKey: GameSaveKey): string {
+    switch (gameKey) {
+      case 'gta3':
+        return 'GTA3sf';
+      case 'gtavc':
+        return 'GTAVCsf';
+      default:
+        return 'GTASAsf';
+    }
+  }
+
+  getGameShortLabel(gameKey: GameSaveKey): string {
+    switch (gameKey) {
+      case 'gta3':
+        return 'GTA III';
+      case 'gtavc':
+        return 'GTA Vice City';
+      default:
+        return 'GTA San Andreas';
+    }
+  }
+
   async convertSelected(): Promise<void> {
     const info = this.inspection();
     if (!info?.ok || this.selectedSlotIds().length === 0) {
@@ -187,14 +244,28 @@ export class SaveConverterComponent {
     await this.converterService.showItemInFolder(outputPath);
   }
 
+  async openJeanRopkeMap(url?: string): Promise<void> {
+    await this.converterService.openJeanRopkeMap(url || this.primaryMapTarget().url);
+  }
+
   async openGtaSaMap(): Promise<void> {
-    await this.converterService.openGtaSaMap();
+    await this.converterService.openJeanRopkeMap(GTASAMAP_URL);
+  }
+
+  getMapQuickLinks(): Array<{ label: string; url: string }> {
+    return [
+      { label: 'GTAIIIMap', url: GTA3MAP_URL },
+      { label: 'GTAVCMap', url: GTAVCMAP_URL },
+      { label: 'GTASAMap', url: GTASAMAP_URL }
+    ];
   }
 
   getStatusBadgeClass(status: InspectedSaveSlot['status']): string {
     switch (status) {
+      case 'ready-ps2':
       case 'ready-ps2-ntscu':
         return 'badge-ready';
+      case 'already-pc':
       case 'already-pc-v10':
         return 'badge-pc';
       case 'unsupported-layout':
@@ -206,8 +277,12 @@ export class SaveConverterComponent {
 
   getStatusBadgeLabel(status: InspectedSaveSlot['status']): string {
     switch (status) {
+      case 'ready-ps2':
+        return 'PS2';
       case 'ready-ps2-ntscu':
         return 'PS2 NTSC-U';
+      case 'already-pc':
+        return 'PC Classic';
       case 'already-pc-v10':
         return 'PC v1.0';
       case 'unsupported-layout':
@@ -224,4 +299,3 @@ export class SaveConverterComponent {
     return `${bytes.toLocaleString('pt-BR')} bytes`;
   }
 }
-

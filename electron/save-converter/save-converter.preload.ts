@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('saveConverterDesktop', {
   }) => ipcRenderer.invoke('save-converter:convert', payload),
   showItemInFolder: (targetPath: string) =>
     ipcRenderer.invoke('save-converter:show-in-folder', targetPath),
+  openJeanRopkeMap: (url?: string) => ipcRenderer.invoke('save-converter:open-map', url),
   openGtaSaMap: () => ipcRenderer.invoke('save-converter:open-gtasamap'),
   getPathForFile: (file: File) => {
     try {
@@ -20,4 +21,3 @@ contextBridge.exposeInMainWorld('saveConverterDesktop', {
     }
   }
 });
-
