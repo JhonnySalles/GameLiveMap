@@ -38,6 +38,19 @@ contextBridge.exposeInMainWorld('gameLiveMapDesktop', {
     deltaMapY: number;
     onlyActive: boolean;
   }) => ipcRenderer.invoke('map:find-nearby-markers', payload),
+  prepareBulkUnmark: () => ipcRenderer.invoke('map:prepare-bulk-unmark'),
+  getMarkedLocationsSummary: (onlyVisibleCategories: boolean) =>
+    ipcRenderer.invoke('map:get-marked-summary', onlyVisibleCategories),
+  unmarkLocation: (item: {
+    provider: string;
+    id: string;
+    lat?: number;
+    lng?: number;
+    storageKey?: string;
+    itemKey?: string;
+  }) => ipcRenderer.invoke('map:unmark-location', item),
+  finishBulkUnmark: (opts: { restoreHideFound?: boolean; changedCount?: number }) =>
+    ipcRenderer.invoke('map:finish-bulk-unmark', opts),
   setMapProximityRadius: (payload: {
     visible: boolean;
     radiusDistance: number;

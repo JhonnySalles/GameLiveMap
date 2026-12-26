@@ -422,6 +422,40 @@ ipcMain.handle(
     return mapViewManager?.findNearbyMarkers(payload) ?? [];
   }
 );
+ipcMain.handle('map:prepare-bulk-unmark', () => {
+  return mapViewManager?.prepareBulkUnmark() ?? { provider: 'unknown', toggledHideFound: false };
+});
+ipcMain.handle('map:get-marked-summary', (_event, onlyVisibleCategories: boolean) => {
+  return (
+    mapViewManager?.getMarkedLocationsSummary(Boolean(onlyVisibleCategories)) ?? {
+      provider: 'unknown',
+      total: 0,
+      items: []
+    }
+  );
+});
+ipcMain.handle(
+  'map:unmark-location',
+  (
+    _event,
+    item: {
+      provider: string;
+      id: string;
+      lat?: number;
+      lng?: number;
+      storageKey?: string;
+      itemKey?: string;
+    }
+  ) => {
+    return mapViewManager?.unmarkLocation(item) ?? { ok: false, error: 'Mapa indisponivel.' };
+  }
+);
+ipcMain.handle(
+  'map:finish-bulk-unmark',
+  (_event, opts: { restoreHideFound?: boolean; changedCount?: number }) => {
+    return mapViewManager?.finishBulkUnmark(opts ?? {}) ?? false;
+  }
+);
 ipcMain.handle(
   'map:set-proximity-radius',
   (

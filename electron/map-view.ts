@@ -276,7 +276,7 @@ const EARLY_HOOK_SCRIPT = `
 
 const PAGE_BRIDGE_SCRIPT = `
 (function() {
-  const BRIDGE_VERSION = 6;
+  const BRIDGE_VERSION = 10;
   if (window.__glmApi && window.__glmApi.__version === BRIDGE_VERSION) return;
 
   let inheritedState = null;
@@ -336,6 +336,7 @@ const PAGE_BRIDGE_SCRIPT = `
   let recheckTimer = null;
   let cachedMapDataKey = '';
   let cachedMapDataIndex = null;
+  let savedBulkUnmarkView = null;
 
   const IGNORED_GENERIC_LABELS = new Set([
     'marcacao proxima',
@@ -371,10 +372,77 @@ const PAGE_BRIDGE_SCRIPT = `
     return cleaned.slice(0, 80);
   }
 
+  let cachedReduxStore = null;
+
+  function extractReduxStoreFromFiber(node) {
+    if (!node || typeof node !== 'object') return null;
+    const props = node.memoizedProps || node.pendingProps;
+    if (props && props.store && typeof props.store.getState === 'function') {
+      return props.store;
+    }
+    if (props && props.value && props.value.store && typeof props.value.store.getState === 'function') {
+      return props.value.store;
+    }
+    const ms = node.memoizedState;
+    if (ms && ms.store && typeof ms.store.getState === 'function') {
+      return ms.store;
+    }
+    return null;
+  }
+
   function getStoreStateSafe() {
     try {
       if (window.store && typeof window.store.getState === 'function') {
         return window.store.getState() || null;
+      }
+      if (cachedReduxStore && typeof cachedReduxStore.getState === 'function') {
+        return cachedReduxStore.getState() || null;
+      }
+      const roots = [
+        document.getElementById('root'),
+        document.getElementById('app'),
+        document.getElementById('map'),
+        document.querySelector('.map-container'),
+        document.body && document.body.firstElementChild
+      ];
+      for (let r = 0; r < roots.length; r++) {
+        const el = roots[r];
+        if (!el) continue;
+        const keys = Object.keys(el);
+        for (let i = 0; i < keys.length; i++) {
+          if (
+            keys[i].startsWith('__reactContainer$') ||
+            keys[i].startsWith('__reactFiber$') ||
+            keys[i].startsWith('__reactInternalInstance$')
+          ) {
+            const startFiber = el[keys[i]];
+            // Caminha para cima (.return) caso tenha iniciado abaixo do Provider
+            let up = startFiber;
+            for (let u = 0; up && u < 40; u++, up = up.return) {
+              const foundUp = extractReduxStoreFromFiber(up);
+              if (foundUp) {
+                cachedReduxStore = foundUp;
+                return foundUp.getState() || null;
+              }
+            }
+            const queue = [startFiber];
+            const visited = new Set();
+            let steps = 0;
+            while (queue.length > 0 && steps < 900) {
+              steps++;
+              const node = queue.shift();
+              if (!node || typeof node !== 'object' || visited.has(node)) continue;
+              visited.add(node);
+              const found = extractReduxStoreFromFiber(node);
+              if (found) {
+                cachedReduxStore = found;
+                return found.getState() || null;
+              }
+              if (node.child) queue.push(node.child);
+              if (node.sibling) queue.push(node.sibling);
+            }
+          }
+        }
       }
     } catch (_) {}
     return null;
@@ -583,6 +651,146 @@ const PAGE_BRIDGE_SCRIPT = `
       }
     } catch (_) {}
     return true;
+  }
+
+  function isFoundInCollection(src, locId, key) {
+    if (!src) return false;
+    if (src instanceof Set) {
+      return src.has(locId) || src.has(key) || src.has(Number(key));
+    }
+    if (Array.isArray(src)) {
+      return src.some((x) => {
+        if (x && typeof x === 'object') {
+          if (String(x.id ?? x.location_id ?? x.locationId) !== key) return false;
+          if ('found' in x) return Boolean(x.found);
+          if ('completed' in x) return Boolean(x.completed);
+          return true;
+        }
+        return String(x) === key;
+      });
+    }
+    if (typeof src === 'object') {
+      const val = src[key];
+      if (val === undefined || val === null || val === false || val === 0) return false;
+      if (typeof val === 'object') {
+        if ('found' in val) return Boolean(val.found);
+        if ('completed' in val) return Boolean(val.completed);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function removeIdFromFallbackCollection(src, locId, key) {
+    if (!src) return;
+    if (src instanceof Set) {
+      src.delete(locId);
+      src.delete(key);
+      src.delete(Number(key));
+    } else if (Array.isArray(src)) {
+      for (let i = src.length - 1; i >= 0; i--) {
+        const x = src[i];
+        const match =
+          x && typeof x === 'object'
+            ? String(x.id ?? x.location_id ?? x.locationId) === key
+            : String(x) === key;
+        if (match) src.splice(i, 1);
+      }
+    } else if (typeof src === 'object') {
+      if (key in src) {
+        delete src[key];
+      }
+    }
+  }
+
+  function syncFallbackUnmarkedState(locId) {
+    if (locId === undefined || locId === null) return;
+    const key = String(locId);
+    try {
+      const md = window.mapData && typeof window.mapData === 'object' ? window.mapData : null;
+      const fallbackCollections = [
+        window.user && window.user.locations,
+        window.user && window.user.foundLocations,
+        window.user && window.user.found_locations,
+        window.userData && window.userData.locations,
+        window.userData && window.userData.foundLocations,
+        window.userData && window.userData.found_locations,
+        md && md.foundLocations,
+        md && md.found_locations,
+        md && md.user && md.user.foundLocations,
+        md && md.user && md.user.locations
+      ];
+      for (let i = 0; i < fallbackCollections.length; i++) {
+        removeIdFromFallbackCollection(fallbackCollections[i], locId, key);
+      }
+      if (cachedMapDataIndex && cachedMapDataIndex.locById && cachedMapDataIndex.locById.has(key)) {
+        const loc = cachedMapDataIndex.locById.get(key);
+        if (loc && typeof loc === 'object') {
+          if ('found' in loc) loc.found = false;
+          if ('completed' in loc) loc.completed = false;
+        }
+      }
+    } catch (_) {}
+  }
+
+  function isLocationMarkedFound(md, locId, locObj) {
+    if (locId === undefined || locId === null) return false;
+    const key = String(locId);
+    try {
+      const st = getStoreStateSafe();
+      if (st) {
+        const stMapLoc =
+          st.map && st.map.locationsById && typeof st.map.locationsById === 'object'
+            ? st.map.locationsById[key]
+            : null;
+        if (stMapLoc && typeof stMapLoc === 'object' && (stMapLoc.found === true || stMapLoc.completed === true)) {
+          return true;
+        }
+
+        const reduxCandidates = [
+          st.user && st.user.foundLocations,
+          st.user && st.user.found_locations,
+          st.user && st.user.locations,
+          st.user && st.user.found,
+          st.map && st.map.foundLocations,
+          st.map && st.map.found_locations,
+          st.userLocations,
+          st.user_locations
+        ].filter(Boolean);
+
+        if (reduxCandidates.length > 0) {
+          for (let i = 0; i < reduxCandidates.length; i++) {
+            if (isFoundInCollection(reduxCandidates[i], locId, key)) {
+              return true;
+            }
+          }
+          // Redux ao vivo presente: nao cai nos globais SSR estaticos (window.user / md)
+          return false;
+        }
+
+        if (stMapLoc && typeof stMapLoc === 'object' && ('found' in stMapLoc || 'completed' in stMapLoc)) {
+          return Boolean(stMapLoc.found || stMapLoc.completed);
+        }
+      }
+
+      if (locObj && typeof locObj === 'object' && (locObj.found === true || locObj.completed === true)) {
+        return true;
+      }
+
+      const fallbackCandidates = [
+        window.user && (window.user.locations || window.user.foundLocations || window.user.found_locations),
+        window.userData && (window.userData.locations || window.userData.foundLocations || window.userData.found_locations),
+        md && md.foundLocations,
+        md && md.found_locations,
+        md && md.user && (md.user.foundLocations || md.user.locations)
+      ];
+      for (let i = 0; i < fallbackCandidates.length; i++) {
+        if (isFoundInCollection(fallbackCandidates[i], locId, key)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
   }
 
   function resolveCategoryColor(cat, idx) {
@@ -2322,6 +2530,8 @@ const PAGE_BRIDGE_SCRIPT = `
       leafletCustomEl = null;
       mapboxMarker = null;
       mapboxCustomEl = null;
+      cachedMapDataIndex = null;
+      savedBulkUnmarkView = null;
       return snapshot;
     },
     async getEngineInfo() {
@@ -2637,32 +2847,6 @@ const PAGE_BRIDGE_SCRIPT = `
         } catch (_) {}
         spriteColorCache.set(iconId, resolved);
         return resolved;
-      }
-
-      function isLocationMarkedFound(md, locId) {
-        if (locId === undefined || locId === null) return false;
-        const key = String(locId);
-        try {
-          const st = getStoreStateSafe();
-          const candidates = [
-            st && st.user && st.user.foundLocations,
-            st && st.user && st.user.locations,
-            st && st.map && st.map.foundLocations,
-            window.user && (window.user.locations || window.user.foundLocations),
-            md && md.foundLocations,
-            md && md.user && md.user.foundLocations
-          ];
-          for (let i = 0; i < candidates.length; i++) {
-            const src = candidates[i];
-            if (!src) continue;
-            if (Array.isArray(src)) {
-              if (src.some((x) => String(x) === key)) return true;
-            } else if (typeof src === 'object') {
-              if (src[key]) return true;
-            }
-          }
-        } catch (_) {}
-        return false;
       }
 
       function lookupMapDataMeta(props, fId, lngLat) {
@@ -3276,6 +3460,499 @@ const PAGE_BRIDGE_SCRIPT = `
       const results = Array.from(resultsById.values());
       results.sort((a, b) => a.distancePx - b.distancePx);
       return results.slice(0, 12);
+    },
+
+    detectSiteProvider() {
+      const href = (location.href || '').toLowerCase();
+      const host = (location.hostname || '').toLowerCase();
+      if (host.includes('mapgenie.io') || href.includes('mapgenie.io')) return 'mapgenie';
+      if (host.includes('jeanropke.github.io') || href.includes('jeanropke.github.io')) return 'jeanropke';
+      if (window.mapData && window.store) return 'mapgenie';
+      return 'unknown';
+    },
+
+    getMarkedLocationsSummary(opts) {
+      const provider = this.detectSiteProvider();
+      const onlyVisible = !!(opts && opts.onlyVisibleCategories);
+      const items = [];
+
+      if (provider === 'mapgenie') {
+        const idx = getMapDataIndex();
+        const seen = new Set();
+        if (idx && Array.isArray(idx.locList)) {
+          for (let i = 0; i < idx.locList.length; i++) {
+            const entry = idx.locList[i];
+            const id = entry.id || (entry.loc && entry.loc.id);
+            if (id === undefined || id === null) continue;
+            const key = String(id);
+            if (seen.has(key)) continue;
+            if (!isLocationMarkedFound(idx.md, key, entry.loc)) continue;
+            const catId = entry.loc ? (entry.loc.category_id ?? entry.loc.categoryId) : null;
+            if (onlyVisible && !isCategoryCurrentlyVisible(catId, idx)) continue;
+            seen.add(key);
+            const title =
+              sanitizeMarkerLabel(entry.loc && (entry.loc.title || entry.loc.name)) ||
+              ('Marcacao #' + key);
+            items.push({
+              provider: 'mapgenie',
+              id: key,
+              title: title,
+              lat: entry.lat,
+              lng: entry.lng
+            });
+          }
+        }
+        let diagnostic = '';
+        if (items.length === 0) {
+          try {
+            const st = getStoreStateSafe();
+            diagnostic = JSON.stringify({
+              locCount: idx && Array.isArray(idx.locList) ? idx.locList.length : -1,
+              hasStore: !!st,
+              storeKeys: st ? Object.keys(st).slice(0, 12) : [],
+              userKeys: st && st.user ? Object.keys(st.user).slice(0, 12) : [],
+              winUserKeys: window.user ? Object.keys(window.user).slice(0, 12) : []
+            });
+          } catch (_) {}
+        }
+        return { provider: 'mapgenie', total: items.length, items: items, diagnostic: diagnostic };
+      }
+
+      if (provider === 'jeanropke') {
+        try {
+          const skipExact = new Set(['language', 'lang', 'theme', 'settings', 'zoom', 'center', 'filters']);
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || k.startsWith('__glm')) continue;
+            const lower = k.toLowerCase();
+            if (skipExact.has(lower)) continue;
+            const raw = localStorage.getItem(k);
+            if (!raw) continue;
+
+            if (
+              lower.includes('collected') ||
+              lower.includes('completed') ||
+              lower.includes('found')
+            ) {
+              if (raw.startsWith('[') || raw.startsWith('{')) {
+                try {
+                  const parsed = JSON.parse(raw);
+                  if (Array.isArray(parsed)) {
+                    for (let j = 0; j < parsed.length; j++) {
+                      const itemKey = String(parsed[j]);
+                      items.push({
+                        provider: 'jeanropke',
+                        id: 'arr::' + k + '::' + itemKey,
+                        title: itemKey,
+                        storageKey: k,
+                        itemKey: itemKey
+                      });
+                    }
+                    continue;
+                  }
+                  if (parsed && typeof parsed === 'object') {
+                    const keys = Object.keys(parsed);
+                    for (let j = 0; j < keys.length; j++) {
+                      const itemKey = keys[j];
+                      if (parsed[itemKey]) {
+                        items.push({
+                          provider: 'jeanropke',
+                          id: 'obj::' + k + '::' + itemKey,
+                          title: itemKey,
+                          storageKey: k,
+                          itemKey: itemKey
+                        });
+                      }
+                    }
+                    continue;
+                  }
+                } catch (_) {}
+              }
+            }
+
+            if (
+              (/^(sa|vc|gta3|gta|lcs|vcs|rdo|gtao)_[a-z0-9_]+_[0-9a-f]{6,}$/i.test(k) ||
+                lower.startsWith('collected.')) &&
+              (raw === 'true' || raw === '1' || /^\\d{10,13}$/.test(raw))
+            ) {
+              items.push({
+                provider: 'jeanropke',
+                id: 'ls::' + k,
+                title: k,
+                storageKey: k
+              });
+            }
+          }
+        } catch (_) {}
+        return { provider: 'jeanropke', total: items.length, items: items };
+      }
+
+      return { provider: provider, total: 0, items: [] };
+    },
+
+    prepareBulkUnmark() {
+      const provider = this.detectSiteProvider();
+      savedBulkUnmarkView = null;
+      if (provider !== 'mapgenie') {
+        return { provider: provider, toggledHideFound: false };
+      }
+
+      try {
+        const detected = detectMapEngine();
+        const map = (detected && detected.map) || mapboxMap || leafletMap;
+        const engine =
+          (detected && detected.engine) || (mapboxMap ? 'mapbox' : leafletMap ? 'leaflet' : 'none');
+        if (map && engine !== 'none' && typeof map.getCenter === 'function' && typeof map.getZoom === 'function') {
+          const c = map.getCenter();
+          const z = Number(map.getZoom());
+          if (c && Number.isFinite(Number(c.lng)) && Number.isFinite(Number(c.lat)) && Number.isFinite(z)) {
+            savedBulkUnmarkView = {
+              engine: engine,
+              lng: Number(c.lng),
+              lat: Number(c.lat),
+              zoom: z
+            };
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const labels = document.querySelectorAll('label');
+        for (let i = 0; i < labels.length; i++) {
+          const lbl = labels[i];
+          const text = (lbl.textContent || '').trim().toLowerCase();
+          if (text.startsWith('hide found')) {
+            const forId = lbl.getAttribute('for');
+            const input = forId
+              ? document.getElementById(forId)
+              : lbl.querySelector('input[type="checkbox"]');
+            if (input && input.checked) {
+              lbl.click();
+              return { provider: 'mapgenie', toggledHideFound: true };
+            }
+          }
+        }
+      } catch (_) {}
+      return { provider: 'mapgenie', toggledHideFound: false };
+    },
+
+    async prepareMarkerForClick(item) {
+      if (!item || item.provider !== 'mapgenie') {
+        return { status: 'error', error: 'Item invalido para MapGenie.' };
+      }
+
+      const idx = getMapDataIndex();
+      if (idx && !isLocationMarkedFound(idx.md, item.id)) {
+        return { status: 'skipped' };
+      }
+
+      const detected = detectMapEngine();
+      const map = (detected && detected.map) || mapboxMap || leafletMap;
+      const engine =
+        (detected && detected.engine) || (mapboxMap ? 'mapbox' : leafletMap ? 'leaflet' : 'none');
+      if (!map || engine === 'none') {
+        return { status: 'error', error: 'Instancia do mapa do MapGenie nao detectada.' };
+      }
+
+      const closeBtns = document.querySelectorAll(
+        '.maplibregl-popup-close-button, .mapboxgl-popup-close-button, .leaflet-popup-close-button'
+      );
+      for (let i = 0; i < closeBtns.length; i++) {
+        if (typeof closeBtns[i].click === 'function') {
+          closeBtns[i].click();
+        }
+      }
+
+      const lng = Number(item.lng);
+      const lat = Number(item.lat);
+      if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+        return { status: 'error', error: 'Coordenadas invalidas para o marcador.' };
+      }
+
+      if (engine === 'mapbox' && typeof map.jumpTo === 'function') {
+        const currZoom = typeof map.getZoom === 'function' ? Number(map.getZoom()) : 15;
+        const maxZ = typeof map.getMaxZoom === 'function' ? Number(map.getMaxZoom()) : NaN;
+        const targetZoom = Number.isFinite(maxZ)
+          ? Math.min(Math.max(currZoom, Math.min(16, maxZ)), maxZ)
+          : Math.max(currZoom, 15);
+        map.jumpTo({ center: [lng, lat], zoom: targetZoom });
+      } else if (engine === 'leaflet' && typeof map.setView === 'function') {
+        const currZoom = typeof map.getZoom === 'function' ? Number(map.getZoom()) : 4;
+        const maxZ = typeof map.getMaxZoom === 'function' ? Number(map.getMaxZoom()) : NaN;
+        const targetZoom = Number.isFinite(maxZ)
+          ? Math.min(Math.max(currZoom, Math.min(5, maxZ)), maxZ)
+          : Math.max(currZoom, 4);
+        map.setView([lat, lng], targetZoom, { animate: false });
+      }
+
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await new Promise((r) => setTimeout(r, 170));
+
+      const targetEl =
+        engine === 'leaflet' && typeof map.getContainer === 'function'
+          ? map.getContainer()
+          : typeof map.getCanvas === 'function'
+            ? map.getCanvas()
+            : null;
+      if (!targetEl) {
+        return { status: 'error', error: 'Container/canvas do mapa nao encontrado.' };
+      }
+
+      const rect = targetEl.getBoundingClientRect();
+      const pt =
+        engine === 'leaflet' && typeof map.latLngToContainerPoint === 'function'
+          ? map.latLngToContainerPoint([lat, lng])
+          : typeof map.project === 'function'
+            ? map.project([lng, lat])
+            : { x: rect.width / 2, y: rect.height / 2 };
+
+      const baseX = rect.left + Number(pt.x);
+      const baseY = rect.top + Number(pt.y);
+      const minX = Math.max(4, Math.ceil(rect.left + 4));
+      const maxX = Math.min(window.innerWidth - 4, Math.floor(rect.right - 4));
+      const minY = Math.max(4, Math.ceil(rect.top + 4));
+      const maxY = Math.min(window.innerHeight - 4, Math.floor(rect.bottom - 4));
+
+      const clampPt = (vx, vy) => ({
+        x: Math.max(minX, Math.min(maxX, Math.round(vx))),
+        y: Math.max(minY, Math.min(maxY, Math.round(vy)))
+      });
+
+      const points = [];
+      const seen = new Set();
+      const pushPt = (vx, vy) => {
+        const p = clampPt(vx, vy);
+        const key = p.x + ',' + p.y;
+        if (!seen.has(key)) {
+          seen.add(key);
+          points.push(p);
+        }
+      };
+
+      // Se houver pino DOM visivel proximo a coordenada, prioriza o centro exato dele
+      try {
+        const domMarkers = document.querySelectorAll(
+          '.maplibregl-marker, .mapboxgl-marker, .leaflet-marker-icon'
+        );
+        let bestDist = 48;
+        let bestCenter = null;
+        for (let i = 0; i < domMarkers.length; i++) {
+          const el = domMarkers[i];
+          if (el.getAttribute('data-glm-marker') === '1') continue;
+          const mr = el.getBoundingClientRect();
+          if (mr.width < 4 || mr.height < 4) continue;
+          const cx = mr.left + mr.width / 2;
+          const cy = mr.top + mr.height / 2;
+          const d = Math.hypot(cx - baseX, cy - (baseY - 12));
+          if (d < bestDist) {
+            bestDist = d;
+            bestCenter = { x: cx, y: cy };
+          }
+        }
+        if (bestCenter) {
+          pushPt(bestCenter.x, bestCenter.y);
+        }
+      } catch (_) {}
+
+      // Pinos do MapGenie tem ancora 'bottom', entao o corpo do pino fica ~16-24px acima de pt.y
+      pushPt(baseX, baseY - 16);
+      pushPt(baseX, baseY - 24);
+      pushPt(baseX, baseY);
+      pushPt(baseX, baseY - 8);
+
+      return { status: 'ready', points: points };
+    },
+
+    getPopupFoundToggleTarget() {
+      const popupSelector =
+        '.maplibregl-popup-content, .mapboxgl-popup-content, .leaflet-popup-content';
+      const popups = document.querySelectorAll(popupSelector);
+      let popupRoot = null;
+      let checkbox = null;
+      for (let i = popups.length - 1; i >= 0; i--) {
+        const cb = popups[i].querySelector('input#found-checkbox');
+        if (cb) {
+          popupRoot = popups[i];
+          checkbox = cb;
+          break;
+        }
+      }
+      if (!checkbox || !popupRoot) {
+        return { open: false, checked: false, x: 0, y: 0 };
+      }
+
+      const clickTarget =
+        popupRoot.querySelector('label[for="found-checkbox"]') ||
+        popupRoot.querySelector('.marker-button-fancy .custom-control-label') ||
+        checkbox.parentElement ||
+        checkbox;
+
+      if (clickTarget && typeof clickTarget.scrollIntoView === 'function') {
+        try {
+          clickTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch (_) {}
+      }
+
+      const r = clickTarget.getBoundingClientRect();
+      if (!r || r.width < 2 || r.height < 2) {
+        return { open: true, checked: Boolean(checkbox.checked), x: 0, y: 0, noRect: true };
+      }
+
+      return {
+        open: true,
+        checked: Boolean(checkbox.checked),
+        x: Math.max(4, Math.min(window.innerWidth - 4, Math.round(r.left + r.width / 2))),
+        y: Math.max(4, Math.min(window.innerHeight - 4, Math.round(r.top + r.height / 2)))
+      };
+    },
+
+    confirmMarkerUnmarked(itemId) {
+      const checkbox = document.querySelector(
+        '.maplibregl-popup-content input#found-checkbox, .mapboxgl-popup-content input#found-checkbox, .leaflet-popup-content input#found-checkbox'
+      );
+      const idx = getMapDataIndex();
+      const checkboxUnmarked = checkbox ? !checkbox.checked : false;
+      if (checkboxUnmarked) {
+        syncFallbackUnmarkedState(itemId);
+      }
+      const storeUnmarked = idx ? !isLocationMarkedFound(idx.md, itemId) : false;
+      return {
+        unmarked: Boolean(checkboxUnmarked || storeUnmarked),
+        checkboxUnmarked: checkboxUnmarked,
+        storeUnmarked: storeUnmarked
+      };
+    },
+
+    syncFallbackUnmarkedState(itemId) {
+      syncFallbackUnmarkedState(itemId);
+      return true;
+    },
+
+    fallbackTogglePopupFound() {
+      const popupRoot =
+        document.querySelector(
+          '.maplibregl-popup-content, .mapboxgl-popup-content, .leaflet-popup-content'
+        ) || document;
+      const checkbox = popupRoot.querySelector('input#found-checkbox');
+      if (!checkbox || !checkbox.checked) return false;
+      const clickTarget =
+        popupRoot.querySelector('label[for="found-checkbox"]') ||
+        popupRoot.querySelector('.marker-button-fancy .custom-control-label') ||
+        checkbox.parentElement;
+      if (clickTarget && typeof clickTarget.click === 'function') {
+        clickTarget.click();
+      } else {
+        checkbox.click();
+      }
+      return true;
+    },
+
+    closeMapPopup() {
+      const closeBtns = document.querySelectorAll(
+        '.maplibregl-popup-close-button, .mapboxgl-popup-close-button, .leaflet-popup-close-button'
+      );
+      for (let i = 0; i < closeBtns.length; i++) {
+        if (typeof closeBtns[i].click === 'function') {
+          closeBtns[i].click();
+        }
+      }
+      return closeBtns.length > 0;
+    },
+
+    async unmarkLocation(item) {
+      if (!item) return { ok: false, error: 'Item invalido.' };
+
+      if (item.provider === 'jeanropke') {
+        try {
+          if (String(item.id).startsWith('ls::') && item.storageKey) {
+            localStorage.removeItem(item.storageKey);
+            return { ok: true };
+          }
+          if (item.storageKey && item.itemKey !== undefined) {
+            const raw = localStorage.getItem(item.storageKey);
+            if (!raw) return { ok: true, skipped: true };
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              const next = parsed.filter((x) => String(x) !== String(item.itemKey));
+              localStorage.setItem(item.storageKey, JSON.stringify(next));
+              return { ok: true };
+            }
+            if (parsed && typeof parsed === 'object') {
+              delete parsed[item.itemKey];
+              localStorage.setItem(item.storageKey, JSON.stringify(parsed));
+              return { ok: true };
+            }
+          }
+          return { ok: false, error: 'Chave de armazenamento nao reconhecida.' };
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+      }
+
+      return { ok: false, error: 'Provedor de mapa nao suportado para desmarcacao.' };
+    },
+
+    finishBulkUnmark(opts) {
+      const provider = this.detectSiteProvider();
+      if (provider === 'mapgenie') {
+        const closeBtns = document.querySelectorAll(
+          '.maplibregl-popup-close-button, .mapboxgl-popup-close-button, .leaflet-popup-close-button'
+        );
+        for (let i = 0; i < closeBtns.length; i++) {
+          if (typeof closeBtns[i].click === 'function') {
+            closeBtns[i].click();
+          }
+        }
+        if (opts && opts.restoreHideFound) {
+          const labels = document.querySelectorAll('label');
+          for (let i = 0; i < labels.length; i++) {
+            const lbl = labels[i];
+            const text = (lbl.textContent || '').trim().toLowerCase();
+            if (text.startsWith('hide found')) {
+              const forId = lbl.getAttribute('for');
+              const input = forId
+                ? document.getElementById(forId)
+                : lbl.querySelector('input[type="checkbox"]');
+              if (input && !input.checked) {
+                lbl.click();
+              }
+              break;
+            }
+          }
+        }
+        if (savedBulkUnmarkView) {
+          try {
+            const detected = detectMapEngine();
+            const map = (detected && detected.map) || mapboxMap || leafletMap;
+            const engine = (detected && detected.engine) || savedBulkUnmarkView.engine;
+            if (map) {
+              if (engine === 'leaflet' && typeof map.setView === 'function') {
+                map.setView(
+                  [savedBulkUnmarkView.lat, savedBulkUnmarkView.lng],
+                  savedBulkUnmarkView.zoom,
+                  { animate: false }
+                );
+              } else if (typeof map.jumpTo === 'function') {
+                map.jumpTo({
+                  center: [savedBulkUnmarkView.lng, savedBulkUnmarkView.lat],
+                  zoom: savedBulkUnmarkView.zoom
+                });
+              }
+            }
+          } catch (_) {}
+          savedBulkUnmarkView = null;
+        }
+        return true;
+      }
+
+      savedBulkUnmarkView = null;
+      if (provider === 'jeanropke' && opts && opts.changedCount > 0) {
+        setTimeout(() => {
+          location.reload();
+        }, 120);
+        return true;
+      }
+      return false;
     }
   };
 
@@ -3588,9 +4265,14 @@ export class MapViewManager {
     if (!this.mapView || this.mainWindow.isDestroyed()) {
       return null;
     }
-    const frames = this.mapView.webContents.mainFrame.framesInSubtree;
+    const mainFrame = this.mapView.webContents.mainFrame;
+    if (!mainFrame || mainFrame.detached) {
+      return null;
+    }
+    const frames = Array.isArray(mainFrame.framesInSubtree) ? mainFrame.framesInSubtree : [mainFrame];
     let lastFallback: T | null = null;
     for (const frame of frames) {
+      if (!frame || frame.detached) continue;
       try {
         await this.ensurePageBridgeOnFrame(frame);
         const res = (await frame.executeJavaScript(expr, true)) as T;
@@ -3738,12 +4420,21 @@ export class MapViewManager {
       return { detected: false, engine: 'none', diagnostic: 'mapView não carregada' };
     }
     const mainFrame = this.mapView.webContents.mainFrame;
-    const frames = mainFrame.framesInSubtree;
+    if (!mainFrame || mainFrame.detached) {
+      return { detected: false, engine: 'none', diagnostic: 'mainFrame indisponivel' };
+    }
+    const frames = Array.isArray(mainFrame.framesInSubtree) ? mainFrame.framesInSubtree : [mainFrame];
     let mainFallback: MapEngineInfo | null = null;
     let lastError = '';
 
     for (const frame of frames) {
-      const frameUrl = frame.url || '';
+      if (!frame || frame.detached) continue;
+      let frameUrl = '';
+      try {
+        frameUrl = frame.url || '';
+      } catch {
+        continue;
+      }
       if (frame !== mainFrame && (frameUrl.includes('recaptcha') || frameUrl === 'about:blank')) {
         continue;
       }
@@ -4113,6 +4804,253 @@ export class MapViewManager {
       `window.__glmApi.findNearbyMarkers(${JSON.stringify(payload)})`
     );
     return Array.isArray(res) ? res : [];
+  }
+
+  private async runOnMapSiteFrame<T>(expr: string): Promise<T | null> {
+    if (!this.mapView || this.mainWindow.isDestroyed()) {
+      return null;
+    }
+    const mainFrame = this.mapView.webContents.mainFrame;
+    if (!mainFrame || mainFrame.detached) {
+      return null;
+    }
+    const allFrames = Array.isArray(mainFrame.framesInSubtree) ? mainFrame.framesInSubtree : [mainFrame];
+    const candidates: Electron.WebFrameMain[] = [mainFrame];
+    for (const frame of allFrames) {
+      if (!frame || frame === mainFrame || frame.detached) continue;
+      try {
+        const u = (frame.url || '').toLowerCase();
+        if (u.includes('mapgenie.io') || u.includes('jeanropke.github.io')) {
+          candidates.push(frame);
+        }
+      } catch {
+        // Ignora subframe destruído/inacessível
+      }
+    }
+
+    let lastResult: T | null = null;
+    for (const frame of candidates) {
+      if (!frame || frame.detached) continue;
+      let frameUrl = '';
+      try {
+        frameUrl = frame.url || '';
+        await this.ensurePageBridgeOnFrame(frame);
+        const res = (await frame.executeJavaScript(expr, true)) as T;
+        if (res && typeof res === 'object' && 'provider' in (res as Record<string, unknown>)) {
+          const prov = (res as unknown as { provider?: string }).provider;
+          if (prov && prov !== 'unknown') {
+            return res;
+          }
+          lastResult = res;
+        } else if (res !== undefined && res !== null) {
+          return res;
+        }
+      } catch (err) {
+        logWarn('MapView:BulkUnmark', 'Erro ao executar script de desmarcacao no frame do mapa', {
+          frameUrl,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
+    return lastResult;
+  }
+
+  async prepareBulkUnmark(): Promise<{ provider: string; toggledHideFound: boolean }> {
+    if (!this.mapView) {
+      return { provider: 'unknown', toggledHideFound: false };
+    }
+    const res = await this.runOnMapSiteFrame<{ provider: string; toggledHideFound: boolean }>(
+      'window.__glmApi.prepareBulkUnmark()'
+    );
+    return res ?? { provider: 'unknown', toggledHideFound: false };
+  }
+
+  async getMarkedLocationsSummary(onlyVisibleCategories: boolean): Promise<{
+    provider: string;
+    total: number;
+    items: Array<{
+      provider: string;
+      id: string;
+      title: string;
+      lat?: number;
+      lng?: number;
+      storageKey?: string;
+      itemKey?: string;
+    }>;
+  }> {
+    if (!this.mapView) {
+      return { provider: 'unknown', total: 0, items: [] };
+    }
+    const res = await this.runOnMapSiteFrame<{
+      provider: string;
+      total: number;
+      diagnostic?: string;
+      items: Array<{
+        provider: string;
+        id: string;
+        title: string;
+        lat?: number;
+        lng?: number;
+        storageKey?: string;
+        itemKey?: string;
+      }>;
+    }>(`window.__glmApi.getMarkedLocationsSummary(${JSON.stringify({ onlyVisibleCategories })})`);
+    if (res && res.provider !== 'unknown') {
+      if (res.total === 0 && res.diagnostic) {
+        logInfo('MapView:BulkUnmark', 'Resumo de marcacoes vazio', {
+          provider: res.provider,
+          onlyVisibleCategories,
+          diagnostic: res.diagnostic
+        });
+      }
+      return res;
+    }
+    const url = (this.mapView.webContents.getURL() || '').toLowerCase();
+    const fallbackProvider = url.includes('mapgenie.io')
+      ? 'mapgenie'
+      : url.includes('jeanropke.github.io')
+        ? 'jeanropke'
+        : 'unknown';
+    logWarn('MapView:BulkUnmark', 'Provider de desmarcacao nao resolvido pelo bridge', {
+      url,
+      bridgeProvider: res?.provider ?? null
+    });
+    return res ?? { provider: fallbackProvider, total: 0, items: [] };
+  }
+
+  private async sendTrustedClick(x: number, y: number): Promise<void> {
+    if (!this.mapView || this.mainWindow.isDestroyed()) {
+      return;
+    }
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    const wc = this.mapView.webContents;
+    wc.sendInputEvent({ type: 'mouseMove', x: rx, y: ry });
+    await new Promise((r) => setTimeout(r, 25));
+    wc.sendInputEvent({ type: 'mouseDown', x: rx, y: ry, button: 'left', clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 35));
+    wc.sendInputEvent({ type: 'mouseUp', x: rx, y: ry, button: 'left', clickCount: 1 });
+  }
+
+  async unmarkLocation(item: {
+    provider: string;
+    id: string;
+    title?: string;
+    lat?: number;
+    lng?: number;
+    storageKey?: string;
+    itemKey?: string;
+  }): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+    if (!this.mapView) {
+      return { ok: false, error: 'Mapa nao carregado.' };
+    }
+
+    if (item.provider !== 'mapgenie') {
+      const res = await this.runOnMapSiteFrame<{ ok: boolean; skipped?: boolean; error?: string }>(
+        `window.__glmApi.unmarkLocation(${JSON.stringify(item)})`
+      );
+      return res ?? { ok: false, error: 'Falha ao executar desmarcacao na pagina.' };
+    }
+
+    const prep = await this.runOnMapSiteFrame<{
+      status: 'ready' | 'skipped' | 'error';
+      points?: Array<{ x: number; y: number }>;
+      error?: string;
+    }>(`window.__glmApi.prepareMarkerForClick(${JSON.stringify(item)})`);
+
+    if (!prep) {
+      return { ok: false, error: 'Falha ao posicionar marcador no mapa.' };
+    }
+    if (prep.status === 'skipped') {
+      return { ok: true, skipped: true };
+    }
+    if (prep.status === 'error' || !prep.points || prep.points.length === 0) {
+      return { ok: false, error: prep.error || 'Pino do marcador nao localizado.' };
+    }
+
+    let popupTarget: { open: boolean; checked: boolean; x: number; y: number; noRect?: boolean } | null = null;
+    for (const pt of prep.points) {
+      await this.sendTrustedClick(pt.x, pt.y);
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((r) => setTimeout(r, 55));
+        const res = await this.runOnMapSiteFrame<{
+          open: boolean;
+          checked: boolean;
+          x: number;
+          y: number;
+          noRect?: boolean;
+        }>('window.__glmApi.getPopupFoundToggleTarget()');
+        if (res && res.open) {
+          popupTarget = res;
+          break;
+        }
+      }
+      if (popupTarget?.open) {
+        break;
+      }
+    }
+
+    if (!popupTarget || !popupTarget.open) {
+      logWarn('MapView:BulkUnmark', 'Popup do marcador nao abriu apos cliques confiaveis', {
+        id: item.id,
+        title: item.title,
+        points: prep.points
+      });
+      return { ok: false, error: 'Popup do marcador nao abriu.' };
+    }
+
+    if (!popupTarget.checked) {
+      await this.runOnMapSiteFrame<boolean>(
+        `window.__glmApi.syncFallbackUnmarkedState(${JSON.stringify(item.id)})`
+      );
+      await this.runOnMapSiteFrame<boolean>('window.__glmApi.closeMapPopup()');
+      return { ok: true, skipped: true };
+    }
+
+    if (!popupTarget.noRect && popupTarget.x > 0 && popupTarget.y > 0) {
+      await this.sendTrustedClick(popupTarget.x, popupTarget.y);
+    } else {
+      await this.runOnMapSiteFrame<boolean>('window.__glmApi.fallbackTogglePopupFound()');
+    }
+
+    let confirmedUnmarked = false;
+    for (let wait = 0; wait < 16; wait++) {
+      await new Promise((r) => setTimeout(r, 70));
+      const check = await this.runOnMapSiteFrame<{
+        unmarked: boolean;
+        checkboxUnmarked: boolean;
+        storeUnmarked: boolean;
+      }>(`window.__glmApi.confirmMarkerUnmarked(${JSON.stringify(item.id)})`);
+      if (check?.unmarked) {
+        confirmedUnmarked = true;
+        break;
+      }
+      if (wait === 5) {
+        await this.runOnMapSiteFrame<boolean>('window.__glmApi.fallbackTogglePopupFound()');
+      }
+    }
+
+    await this.runOnMapSiteFrame<boolean>('window.__glmApi.closeMapPopup()');
+
+    if (!confirmedUnmarked) {
+      logWarn('MapView:BulkUnmark', 'Checkbox Found permaneceu ativo apos clique no popup', {
+        id: item.id,
+        title: item.title
+      });
+      return { ok: false, error: 'Checkbox Found nao desmarcou apos o clique.' };
+    }
+
+    return { ok: true };
+  }
+
+  async finishBulkUnmark(opts: { restoreHideFound?: boolean; changedCount?: number }): Promise<boolean> {
+    if (!this.mapView) {
+      return false;
+    }
+    const res = await this.runOnMapSiteFrame<boolean>(
+      `window.__glmApi.finishBulkUnmark(${JSON.stringify(opts)})`
+    );
+    return res === true;
   }
 
   async openMapDevTools(): Promise<boolean> {

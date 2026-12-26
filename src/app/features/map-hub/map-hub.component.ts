@@ -96,6 +96,11 @@ export class MapHubComponent implements OnDestroy {
   readonly testCoordY = signal<string>('0');
   readonly feedbackMessage = signal<string>('');
   readonly feedbackBorderColor = signal<string>('');
+  readonly unmarkingActive = signal<boolean>(false);
+  readonly unmarkingDone = signal<number>(0);
+  readonly unmarkingTotal = signal<number>(0);
+  readonly unmarkOnlyVisibleCategories = signal<boolean>(false);
+  private unmarkingCancelled = false;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private radiusCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private carouselTimer: ReturnType<typeof setInterval> | null = null;
@@ -291,6 +296,7 @@ export class MapHubComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.unmarkingCancelled = true;
     this.stopCarouselTimer();
     if (this.androidBackListener && typeof window !== 'undefined') {
       window.removeEventListener('glm:android-back', this.androidBackListener);
@@ -619,12 +625,106 @@ export class MapHubComponent implements OnDestroy {
   }
 
   returnToHome(): void {
+    this.unmarkingCancelled = true;
     this.mapLoaded.set(false);
     if (window.gameLiveMapDesktop?.setMapVisible) {
       void window.gameLiveMapDesktop.setMapVisible(false);
     }
     if (this.isMobileAndroid) {
       void this.platformService.setAndroidMapVisible(false);
+    }
+  }
+
+  async toggleBulkUnmark(): Promise<void> {
+    if (this.unmarkingActive()) {
+      this.unmarkingCancelled = true;
+      this.notify('Cancelando desmarcação automática...');
+      return;
+    }
+
+    const bridge = typeof window !== 'undefined' ? window.gameLiveMapDesktop : undefined;
+    if (
+      !bridge?.prepareBulkUnmark ||
+      !bridge?.getMarkedLocationsSummary ||
+      !bridge?.unmarkLocation ||
+      !bridge?.finishBulkUnmark
+    ) {
+      this.notify('Desmarcação automática disponível apenas no aplicativo desktop Windows (.exe).');
+      return;
+    }
+
+    this.unmarkingCancelled = false;
+    this.unmarkingActive.set(true);
+    this.unmarkingDone.set(0);
+    this.unmarkingTotal.set(0);
+
+    let prep = { provider: 'unknown', toggledHideFound: false };
+    let changedCount = 0;
+    let failedCount = 0;
+
+    try {
+      prep = await bridge.prepareBulkUnmark();
+      if (prep.toggledHideFound) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+
+      const summary = await bridge.getMarkedLocationsSummary(this.unmarkOnlyVisibleCategories());
+      if (summary.provider === 'unknown') {
+        this.notify('Abra um mapa do MapGenie ou JeanRopke para desmarcar marcações ativas.');
+        return;
+      }
+
+      if (!summary.items || summary.items.length === 0) {
+        this.notify('Nenhuma marcação ativa/encontrada foi detectada neste mapa.');
+        return;
+      }
+
+      this.unmarkingTotal.set(summary.items.length);
+      this.notify(`Iniciando desmarcação de ${summary.items.length} marcação(ões) (${summary.provider})...`);
+
+      for (let i = 0; i < summary.items.length; i++) {
+        if (this.unmarkingCancelled || !this.mapLoaded()) {
+          break;
+        }
+        const item = summary.items[i];
+        const markerLabel = (item.title || '').trim() || `Marcador #${item.id}`;
+        this.notify(`Desmarcando (${i + 1}/${summary.items.length}): ${markerLabel}`);
+        const res = await bridge.unmarkLocation(item);
+        if (res.ok && !res.skipped) {
+          changedCount++;
+        } else if (!res.ok) {
+          failedCount++;
+        }
+        this.unmarkingDone.set(i + 1);
+
+        if (summary.provider === 'mapgenie' && i + 1 < summary.items.length && !this.unmarkingCancelled) {
+          await new Promise((r) => setTimeout(r, 220));
+        }
+      }
+
+      if (this.unmarkingCancelled) {
+        this.notify(`Desmarcação cancelada (${changedCount} desmarcadas).`);
+      } else if (failedCount > 0) {
+        this.notify(
+          `Concluído: ${changedCount} desmarcadas, ${failedCount} não puderam ser abertas (verifique categorias visíveis).`
+        );
+      } else if (changedCount === 0) {
+        this.notify('Nenhuma marcação ativa/encontrada foi detectada neste mapa.');
+      } else {
+        this.notify(`${changedCount} marcação(ões) desmarcada(s) com sucesso.`);
+      }
+    } catch (err) {
+      this.logger.captureException(err, 'MapHub:toggleBulkUnmark');
+      this.notify('Erro durante a desmarcação automática.');
+    } finally {
+      await bridge
+        .finishBulkUnmark({
+          restoreHideFound: prep.toggledHideFound,
+          changedCount
+        })
+        .catch(() => false);
+      this.unmarkingActive.set(false);
+      this.unmarkingCancelled = false;
     }
   }
 

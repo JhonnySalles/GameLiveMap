@@ -54,6 +54,22 @@
         </button>
       }
 
+      @if (isDesktop && mapLoaded()) {
+        <button
+          type="button"
+          class="btn-secondary"
+          [class.btn-pause]="unmarkingActive()"
+          [title]="unmarkingActive() ? 'Parar desmarcação automática' : 'Percorrer e desmarcar marcações ativas no mapa (MapGenie / JeanRopke)'"
+          (click)="toggleBulkUnmark()"
+        >
+          {{
+            unmarkingActive()
+              ? 'Parar (' + unmarkingDone() + '/' + unmarkingTotal() + ')'
+              : 'Desmarcar Ativos'
+          }}
+        </button>
+      }
+
       @if (!isMobileAndroid) {
         <button
           type="button"
@@ -1003,6 +1019,17 @@
           />
           <span>Validar apenas marcações ativas</span>
         </label>
+
+        @if (isDesktop) {
+          <label class="checkbox-row">
+            <input
+              type="checkbox"
+              [ngModel]="unmarkOnlyVisibleCategories()"
+              (ngModelChange)="unmarkOnlyVisibleCategories.set($event)"
+            />
+            <span>Desmarcar ativos apenas das categorias visíveis</span>
+          </label>
+        }
 
         <div class="radius-control-box mt-sm">
           <div class="row window-picker-head">

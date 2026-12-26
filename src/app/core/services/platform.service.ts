@@ -32,6 +32,28 @@ export interface NearbyMapMarker {
   color: string | null;
 }
 
+export interface MarkedLocationItem {
+  provider: string;
+  id: string;
+  title: string;
+  lat?: number;
+  lng?: number;
+  storageKey?: string;
+  itemKey?: string;
+}
+
+export interface MarkedLocationsSummary {
+  provider: string;
+  total: number;
+  items: MarkedLocationItem[];
+}
+
+export interface UnmarkLocationResult {
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
+}
+
 export interface MapEngineInfo {
   detected: boolean;
   engine: 'leaflet' | 'mapbox' | 'none';
@@ -93,6 +115,10 @@ export interface DesktopBridge {
     deltaMapY: number;
     onlyActive: boolean;
   }) => Promise<NearbyMapMarker[]>;
+  prepareBulkUnmark?: () => Promise<{ provider: string; toggledHideFound: boolean }>;
+  getMarkedLocationsSummary?: (onlyVisibleCategories: boolean) => Promise<MarkedLocationsSummary>;
+  unmarkLocation?: (item: MarkedLocationItem) => Promise<UnmarkLocationResult>;
+  finishBulkUnmark?: (opts: { restoreHideFound?: boolean; changedCount?: number }) => Promise<boolean>;
   setMapProximityRadius: (payload: {
     visible: boolean;
     radiusDistance: number;
